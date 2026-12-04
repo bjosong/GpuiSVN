@@ -2219,11 +2219,19 @@ mod tests {
             .unwrap();
         runtime.block_on(async {
             let workspace = wc.to_str().unwrap();
-            assert_eq!(super::cat(workspace, "a.txt", "BASE").await.unwrap(), "rev1\n");
+            assert_eq!(
+                super::cat(workspace, "a.txt", "BASE").await.unwrap(),
+                "rev1\n"
+            );
             assert_eq!(super::cat(workspace, "a.txt", "1").await.unwrap(), "rev1\n");
-            assert_eq!(super::cat(workspace, "^/a.txt", "1").await.unwrap(), "rev1\n");
+            assert_eq!(
+                super::cat(workspace, "^/a.txt", "1").await.unwrap(),
+                "rev1\n"
+            );
             // 修订号必须校验，不能把任意字符串透传给 svn。
-            assert!(super::cat(workspace, "a.txt", "BASE; rm -rf /").await.is_err());
+            assert!(super::cat(workspace, "a.txt", "BASE; rm -rf /")
+                .await
+                .is_err());
         });
         std::fs::remove_dir_all(directory).unwrap();
     }

@@ -1,9 +1,9 @@
 use super::executor::SvnError;
+use super::operations::DiffDisplay;
 use super::operations::{
     diff_for_display, normalize_workspace_diff_file, resolve_workspace_file_path,
     BINARY_TYPE_MARKER,
 };
-use super::operations::DiffDisplay;
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
 use std::fs;
