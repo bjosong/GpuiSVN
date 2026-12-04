@@ -14,7 +14,7 @@ GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、
 
 截图使用虚构项目、路径和差异数据，不含真实仓库或个人信息。[深色主题](docs/images/screenshots/zh-CN-workspace-dark.png)。
 
-当前正式版本为 **1.3.1**，更新内容见 [发布说明](docs/releases/v1.3.1.zh-CN.md)。
+当前正式版本为 **1.3.2**，更新内容见 [发布说明](docs/releases/v1.3.2.zh-CN.md)。
 
 ## 主要特性
 

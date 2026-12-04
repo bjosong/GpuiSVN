@@ -1,6 +1,6 @@
 [package]
 name = "gpuisvn-gpui"
-version = "1.3.1"
+version = "1.3.2"
 edition = "2021"
 description = "GpuiSVN desktop client built with Rust and GPUI"
 license = "MIT"

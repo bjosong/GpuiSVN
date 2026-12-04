@@ -14,7 +14,7 @@ Rust와 GPUI로 네이티브 구현되었고 로컬 SVN CLI를 호출합니다. 
 
 화면은 가상의 프로젝트, 경로 및 Diff 데이터를 사용하며 실제 저장소나 개인 정보는 포함하지 않습니다. [다크 테마](docs/images/screenshots/ko-workspace-dark.png).
 
-현재 정식 버전은 **1.3.1**입니다. [릴리스 노트](docs/releases/v1.3.1.md)를 확인하세요.
+현재 정식 버전은 **1.3.2**입니다. [릴리스 노트](docs/releases/v1.3.2.md)를 확인하세요.
 
 ## 주요 기능
 

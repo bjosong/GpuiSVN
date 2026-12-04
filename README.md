@@ -14,7 +14,7 @@ It is written natively in Rust with GPUI, calls the local SVN CLI, and keeps the
 
 Screenshots use fictional projects, paths, and diffs; no real repository or personal data is shown. [Dark theme](docs/images/screenshots/en-workspace-dark.png).
 
-Current stable version: **1.3.1**. See the [release notes](docs/releases/v1.3.1.md) and [release workflow](docs/releasing.md).
+Current stable version: **1.3.2**. See the [release notes](docs/releases/v1.3.2.md) and [release workflow](docs/releasing.md).
 
 ## Highlights
 
