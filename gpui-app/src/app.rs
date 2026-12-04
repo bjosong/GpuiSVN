@@ -1,0 +1,4890 @@
+use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::date_picker::{DatePickerEvent, DatePickerState};
+use gpui_kit::component::diff::{
+    DiffConflictResolution, DiffEvent, DiffFile, DiffMode, DiffParseOptions, DiffState,
+};
+use gpui_kit::component::input::{InputEvent, InputState, TextareaState};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::resizable::ResizableState;
+use gpui_kit::component::{
+    button::Button, Disableable as _, Icon, IconName, Selectable as _, Sizable as _, Theme,
+    ThemeMode,
+};
+use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
+use gpui_kit::*;
+use std::cell::Cell;
+use std::collections::HashSet;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use crate::config::Config;
+use crate::conflict::{has_conflict_markers, ConflictSide, ConflictState, TextStrategy};
+use crate::connection::{ConnectionKind, ConnectionPrompt, RetryAction};
+use crate::i18n::Lang;
+use crate::model::{
+    self, changed_count, conflicted_count, missing_count, unversioned_count, Page, StashEntry,
+    StatusFilter,
+};
+use crate::svn_bridge;
+use crate::ui::{palette, Palette};
+use crate::views;
+
+gpui_kit::actions!(
+    gpuisvn,
+    [
+        PrevConflictBlock,
+        NextConflictBlock,
+        ToggleConflictEditor,
+        ApplyConflict
+    ]
+);
+
+/// 主题偏好对应的窗口外观：`auto` 返回 `None`，让系统继续控制浅色/深色。
+pub fn theme_appearance_preference(theme: &str) -> Option<WindowAppearance> {
+    match theme.to_ascii_lowercase().as_str() {
+        "light" => Some(WindowAppearance::Light),
+        "dark" => Some(WindowAppearance::Dark),
+        _ => None,
+    }
+}
+
+/// 把持久化的主题偏好解析为实际主题，`auto` 时采用当前系统外观。
+pub fn resolve_theme_mode(theme: &str, appearance: WindowAppearance) -> ThemeMode {
+    match theme.to_ascii_lowercase().as_str() {
+        "light" => ThemeMode::Light,
+        "dark" => ThemeMode::Dark,
+        _ => ThemeMode::from(appearance),
+    }
+}
+
+pub struct AppView {
+    pub cfg: Config,
+    pub page: Page,
+
+    pub current_path: Option<String>,
+    pub info: Option<svn_core::SvnInfo>,
+    pub statuses: Vec<svn_core::SvnStatus>,
+    pub loading: bool,
+    pub busy: bool,
+    pub error: Option<String>,
+    pub notice: Option<String>,
+
+    pub filter: StatusFilter,
+    pub selected_file: Option<String>,
+    pub diff: Option<svn_core::svn::DiffDisplay>,
+    /// 选中文件的预览类型："text" / "directory" / "image" / "binary"，随 diff 一起更新。
+    pub preview_kind: Option<&'static str>,
+    /// 图片预览的已解码字节，直接构造 gpui 图片资源渲染。
+    pub preview_image: Option<Arc<Image>>,
+    /// 本地文件是否存在、可用系统方式打开。
+    pub preview_can_open: bool,
+    pub diff_scroll: UniformListScrollHandle,
+    /// 工作区/提交/属性三个文件列表的滚动条句柄（uniform_list 不自绘滚动条）。
+    pub workspace_scroll: UniformListScrollHandle,
+    pub commit_scroll: UniformListScrollHandle,
+    pub prop_scroll: UniformListScrollHandle,
+    pub diff_loading: bool,
+    /// 正在计算的 diff 对应哪个文件，代次校验用：晚到的旧结果不得覆盖新选择。
+    pub diff_request: Option<String>,
+    /// 仍在运行的 `svn diff` 的中止句柄，切换文件/点取消时可立即终止。
+    pub diff_task: Option<tokio::task::AbortHandle>,
+    /// 实验性渲染：gpui-component Diff 视图状态；`None` 表示回退旧虚拟列表。
+    pub diff_state: Option<Entity<DiffState>>,
+    /// 实验性 diff 的模式：`false` 行内，`true` 并排。
+    pub diff_split: bool,
+    pub conflict: ConflictState,
+    pub conflict_editor: Entity<TextareaState>,
+    pub conflict_scroll: ScrollHandle,
+    /// 实验性渲染：文本冲突的 Diff 视图（组件内逐块解决）；`None` 用旧块卡片。
+    pub conflict_diff_state: Option<Entity<DiffState>>,
+    pub prompt: Option<ConnectionPrompt>,
+    pub pending_retry: Option<RetryAction>,
+    /// 撤销前影响范围确认浮层（对应旧版 RevertImpactTree）。
+    pub revert_review: Option<RevertReview>,
+    /// 工作区批量多选的选中集合。
+    pub selected_files: HashSet<String>,
+    /// 破坏性批量操作（删除未纳管）的统一确认浮层。
+    pub confirm: Option<PendingConfirm>,
+    /// 属性页文件操作（还原/取消加入/移动/重定位）的输入浮层。
+    pub file_op: Option<FileOpDialog>,
+    pub auth_username: Entity<InputState>,
+    pub auth_password: Entity<InputState>,
+    pub file_search: Entity<InputState>,
+
+    pub commit_message: Entity<TextareaState>,
+    pub commit_selected: HashSet<String>,
+    /// 提交树中展开的目录；勾选集合仍是文件级，折叠不影响计数。
+    pub commit_expanded: HashSet<String>,
+    pub commit_search: Entity<InputState>,
+
+    pub logs: Vec<svn_core::SvnLogEntry>,
+    pub log_loading: bool,
+    pub log_keyword: Entity<InputState>,
+    pub log_author: Entity<InputState>,
+    pub log_date_from: Entity<DatePickerState>,
+    pub log_date_to: Entity<DatePickerState>,
+    pub log_selected: Option<usize>,
+    /// Index of the page currently on screen. Every page is read on demand.
+    pub log_page: usize,
+    /// Revision cursor each page starts from; the index is the page number.
+    pub log_page_anchors: Vec<Option<u64>>,
+    /// True while the repository may still hold revisions after the current page.
+    pub log_has_more: bool,
+    /// Rows read per page; chosen by the user, see [`LOG_PAGE_SIZES`].
+    pub log_rows_per_page: usize,
+    /// Scroll position of the commit list, so long pages can be scrolled.
+    pub log_scroll: ScrollHandle,
+    /// Widths of the commit list / detail split, driven by its drag handle.
+    pub log_split: Entity<ResizableState>,
+    /// Cleared until the split has been given its default one-third width once.
+    pub log_split_ready: Rc<Cell<bool>>,
+    /// Text diff of the changed path picked inside the selected revision.
+    pub log_diff: Option<svn_core::svn::DiffDisplay>,
+    pub log_diff_loading: bool,
+    pub log_diff_error: Option<String>,
+    /// Revision and repository path of the preview in flight, so a late reply
+    /// for a path the user already left does not overwrite the newer one.
+    pub log_diff_request: Option<(u64, String)>,
+    /// 日志面板中仍在运行的 diff 的中止句柄。
+    pub log_diff_task: Option<tokio::task::AbortHandle>,
+    pub log_diff_scroll: UniformListScrollHandle,
+    /// 实验性渲染：日志 diff 的 Diff 视图状态；`None` 表示回退旧虚拟列表。
+    pub log_diff_state: Option<Entity<DiffState>>,
+    /// 实验性日志 diff 的模式：`false` 行内，`true` 并排。
+    pub log_diff_split: bool,
+    /// Heights of the revision detail / diff split inside the right pane.
+    pub log_detail_split: Entity<ResizableState>,
+    /// Cleared until the detail split has been given its default height once.
+    pub log_detail_split_ready: Rc<Cell<bool>>,
+
+    pub incoming: Option<svn_core::svn::IncomingState>,
+    pub update_result: Option<svn_core::svn::UpdateResult>,
+    pub update_loading: bool,
+
+    pub checkout_url: Entity<InputState>,
+    pub checkout_path: Entity<InputState>,
+
+    pub settings_svn_path: Entity<InputState>,
+    pub settings_filter_rules: Entity<TextareaState>,
+    pub settings_proxy_host: Entity<InputState>,
+    pub settings_proxy_port: Entity<InputState>,
+    pub settings_proxy_username: Entity<InputState>,
+    pub settings_proxy_password: Entity<InputState>,
+    pub settings_proxy_exceptions: Entity<InputState>,
+    pub settings_editor_command: Entity<InputState>,
+    pub settings_diff_tool_path: Entity<InputState>,
+    /// 手动代理密码只缓存在内存，磁盘上由系统机密存储保管。
+    pub(crate) proxy_password: String,
+    /// 最近一次读取到的系统代理，仅用于设置页展示。
+    pub proxy_detected: Option<svn_core::svn::SystemProxy>,
+    pub runtime: Option<svn_core::svn::SvnRuntimeInfo>,
+    pub svn_setup_needed: bool,
+    pub svn_setup_error: Option<String>,
+
+    pub prop_search: Entity<InputState>,
+    pub prop_name_input: Entity<InputState>,
+    pub prop_value_input: Entity<TextareaState>,
+    pub prop_results: Vec<svn_core::svn::WorkspaceChild>,
+    pub prop_selected: Option<svn_core::svn::PropertyDetails>,
+    pub prop_selected_file: Option<String>,
+
+    pub blame_file: Entity<InputState>,
+    pub blame_lines: Vec<svn_core::svn::BlameLine>,
+    pub blame_loading: bool,
+
+    pub stashes: Vec<StashEntry>,
+    pub unversioned_stashes: Vec<crate::stash::UnversionedStash>,
+    /// 应用更新检查状态机（GitHub Releases，对应旧版 useUpdateCheck）。
+    pub update_state: crate::update::UpdateState,
+    /// 检查到的新版本号（去掉 v 前缀）。
+    pub update_latest: Option<String>,
+    /// 新版本发布页地址，检查成功后指向具体 Release。
+    pub update_release_url: String,
+}
+
+impl AppView {
+    pub fn new(cfg: Config, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // Refill the session credential table from the OS secret store before
+        // the first refresh so saved HTTP(S) logins do not prompt again.
+        if let Err(error) = svn_core::svn::keychain::init(&crate::config::app_data_dir()) {
+            eprintln!("[gpuisvn] credential store unavailable: {error}");
+        }
+        let placeholder_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索文件…"));
+        let commit_message =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("填写提交说明…"));
+        let conflict_editor =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("在此编辑合并结果…"));
+        let auth_username = cx.new(|cx| InputState::new(window, cx).placeholder("账号"));
+        let auth_password =
+            cx.new(|cx| InputState::new(window, cx).masked(true).placeholder("密码"));
+        let commit_search = cx.new(|cx| InputState::new(window, cx).placeholder("筛选待提交文件…"));
+        let log_keyword = cx.new(|cx| InputState::new(window, cx).placeholder("搜索提交说明…"));
+        let log_author = cx.new(|cx| InputState::new(window, cx).placeholder("作者（精确匹配）"));
+        let log_date_from = cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"));
+        let log_date_to = cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"));
+        // Open the log page on the past month instead of the whole history.
+        let (default_from, default_to) = default_log_date_range();
+        log_date_from.update(cx, |state, cx| state.set_date(default_from, window, cx));
+        log_date_to.update(cx, |state, cx| state.set_date(default_to, window, cx));
+        let checkout_url =
+            cx.new(|cx| InputState::new(window, cx).placeholder("https://example.com/svn/repo"));
+        let checkout_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("/Users/you/Projects/checkout"));
+        let settings_svn_path = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("svn 可执行文件路径（留空自动探测）")
+        });
+        let settings_filter_rules = cx.new(|cx| {
+            TextareaState::new(window, cx).placeholder(".gitignore\n*.log\n**/node_modules")
+        });
+        let settings_proxy_host = cx.new(|cx| InputState::new(window, cx).placeholder("127.0.0.1"));
+        let settings_proxy_port = cx.new(|cx| InputState::new(window, cx).placeholder("8080"));
+        let settings_proxy_username =
+            cx.new(|cx| InputState::new(window, cx).placeholder("代理账号（可选）"));
+        let settings_proxy_password = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder("代理密码（留空保持不变）")
+        });
+        let settings_proxy_exceptions = cx.new(|cx| {
+            InputState::new(window, cx).placeholder("localhost,127.0.0.1,*.corp.example")
+        });
+        let settings_editor_command =
+            cx.new(|cx| InputState::new(window, cx).placeholder("code --reuse-window"));
+        let settings_diff_tool_path =
+            cx.new(|cx| InputState::new(window, cx).placeholder("外部比对工具可执行文件完整路径"));
+        let prop_search = cx.new(|cx| InputState::new(window, cx).placeholder("搜索项目文件…"));
+        let prop_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("属性名，例如 svn:ignore"));
+        let prop_value_input =
+            cx.new(|cx| TextareaState::new(window, cx).placeholder("属性值（可为多行）"));
+        let blame_file = cx.new(|cx| InputState::new(window, cx).placeholder("工作副本内文件路径"));
+
+        settings_svn_path.update(cx, |state, cx| {
+            state.set_value(cfg.svn_executable.clone(), window, cx);
+        });
+        settings_filter_rules.update(cx, |state, cx| {
+            state.set_value(cfg.filter_rules.clone(), window, cx);
+        });
+        settings_proxy_host.update(cx, |state, cx| {
+            state.set_value(cfg.proxy_host.clone(), window, cx);
+        });
+        settings_proxy_port.update(cx, |state, cx| {
+            state.set_value(cfg.proxy_port.clone(), window, cx);
+        });
+        settings_proxy_username.update(cx, |state, cx| {
+            state.set_value(cfg.proxy_username.clone(), window, cx);
+        });
+        settings_proxy_exceptions.update(cx, |state, cx| {
+            state.set_value(cfg.proxy_exceptions.clone(), window, cx);
+        });
+        settings_editor_command.update(cx, |state, cx| {
+            state.set_value(cfg.editor_command.clone(), window, cx);
+        });
+        settings_diff_tool_path.update(cx, |state, cx| {
+            state.set_value(cfg.diff_tool_path.clone(), window, cx);
+        });
+        let proxy_password = load_proxy_password(&cfg);
+
+        let mut this = Self {
+            page: Page::Workspace,
+            current_path: cfg.last_workspace.clone(),
+            info: None,
+            statuses: Vec::new(),
+            loading: false,
+            busy: false,
+            error: None,
+            notice: None,
+            filter: StatusFilter::All,
+            selected_file: None,
+            diff: None,
+            preview_kind: None,
+            preview_image: None,
+            preview_can_open: false,
+            diff_scroll: UniformListScrollHandle::new(),
+            workspace_scroll: UniformListScrollHandle::new(),
+            commit_scroll: UniformListScrollHandle::new(),
+            prop_scroll: UniformListScrollHandle::new(),
+            diff_loading: false,
+            diff_request: None,
+            diff_task: None,
+            diff_state: None,
+            diff_split: false,
+            conflict: ConflictState::default(),
+            conflict_editor,
+            conflict_scroll: ScrollHandle::new(),
+            conflict_diff_state: None,
+            prompt: None,
+            pending_retry: None,
+            revert_review: None,
+            selected_files: HashSet::new(),
+            confirm: None,
+            file_op: None,
+            auth_username,
+            auth_password,
+            file_search: placeholder_search,
+            commit_message,
+            commit_selected: HashSet::new(),
+            commit_expanded: HashSet::new(),
+            commit_search,
+            logs: Vec::new(),
+            log_loading: false,
+            log_keyword,
+            log_author,
+            log_date_from,
+            log_date_to,
+            log_selected: None,
+            log_page: 0,
+            log_page_anchors: vec![None],
+            log_has_more: true,
+            log_rows_per_page: normalize_log_page_size(cfg.log_page_size),
+            log_scroll: ScrollHandle::new(),
+            log_split: cx.new(|_| ResizableState::default()),
+            log_split_ready: Rc::new(Cell::new(false)),
+            log_diff: None,
+            log_diff_loading: false,
+            log_diff_error: None,
+            log_diff_request: None,
+            log_diff_task: None,
+            log_diff_scroll: UniformListScrollHandle::new(),
+            log_diff_state: None,
+            log_diff_split: false,
+            log_detail_split: cx.new(|_| ResizableState::default()),
+            log_detail_split_ready: Rc::new(Cell::new(false)),
+            incoming: None,
+            update_result: None,
+            update_loading: false,
+            checkout_url,
+            checkout_path,
+            settings_svn_path,
+            settings_filter_rules,
+            settings_proxy_host,
+            settings_proxy_port,
+            settings_proxy_username,
+            settings_proxy_password,
+            settings_proxy_exceptions,
+            settings_editor_command,
+            settings_diff_tool_path,
+            proxy_password,
+            proxy_detected: None,
+            runtime: None,
+            svn_setup_needed: false,
+            svn_setup_error: None,
+            prop_search,
+            prop_name_input,
+            prop_value_input,
+            prop_results: Vec::new(),
+            prop_selected: None,
+            prop_selected_file: None,
+            blame_file,
+            blame_lines: Vec::new(),
+            blame_loading: false,
+            stashes: crate::stash::load_stashes(),
+            unversioned_stashes: crate::stash::load_unversioned_stashes(),
+            update_state: crate::update::UpdateState::Idle,
+            update_latest: None,
+            update_release_url: crate::update::RELEASES_PAGE.to_string(),
+            cfg,
+        };
+
+        // 用持久化配置与系统机密存储中的密码初始化代理，随后所有 SVN
+        // 网络命令都会带上对应参数。
+        let _ = this.apply_proxy_settings();
+        if this.cfg.proxy_mode == "auto" {
+            this.refresh_proxy_detection(cx);
+        }
+
+        cx.subscribe(&this.commit_message, |_, _, _: &InputEvent, cx| cx.notify())
+            .detach();
+        cx.subscribe(&this.conflict_editor, |this, _, _: &InputEvent, cx| {
+            if this.conflict.free_edit {
+                cx.notify();
+            }
+        })
+        .detach();
+        // Enter inside a log filter runs the query.
+        for input in [this.log_keyword.clone(), this.log_author.clone()] {
+            cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+                if matches!(event, InputEvent::PressEnter { .. }) {
+                    this.load_logs(cx);
+                }
+            })
+            .detach();
+        }
+        // Picking a day in either date picker re-runs the query.
+        for picker in [this.log_date_from.clone(), this.log_date_to.clone()] {
+            cx.subscribe(&picker, |this, _, event: &DatePickerEvent, cx| {
+                if matches!(event, DatePickerEvent::Change(_)) {
+                    this.load_logs(cx);
+                }
+            })
+            .detach();
+        }
+
+        // Dragging the log divider resizes the list; redraw as its widths change.
+        cx.observe(&this.log_split, |_, _, cx| cx.notify()).detach();
+        cx.observe(&this.log_detail_split, |_, _, cx| cx.notify())
+            .detach();
+
+        // 跟随系统时，操作系统切换浅色/深色后自动同步主题。
+        cx.observe_window_appearance(window, |this, window, cx| {
+            if !this.cfg.theme.eq_ignore_ascii_case("auto") {
+                return;
+            }
+            Theme::change(ThemeMode::from(window.appearance()), None, cx);
+            cx.notify();
+        })
+        .detach();
+
+        let exceptions = this.cfg.security_exceptions.clone();
+        for exception in exceptions {
+            let _ = svn_core::svn::configure_server_security(
+                &exception.server,
+                exception.legacy_tls,
+                exception.trust_certificate,
+                &crate::config::app_data_dir(),
+            );
+        }
+
+        // Probe the SVN runtime, then restore the last workspace.
+        this.apply_svn_executable(None, cx);
+        if this.current_path.is_some() {
+            this.refresh_workspace(cx);
+        }
+        // 启动后台检查一次 GitHub 更新；离线或限流不打扰，仅设置页可见失败。
+        this.check_for_updates(window, cx);
+
+        // Development-only smoke test hooks; inert unless GPUISVN_DEBUG is set.
+        if std::env::var_os("GPUISVN_DEBUG").is_some() {
+            if let Ok(page) = std::env::var("GPUISVN_DEBUG_PAGE") {
+                let page = match page.as_str() {
+                    "log" => Page::Log,
+                    "properties" => Page::Properties,
+                    "update" => Page::Update,
+                    "commit" => Page::Commit,
+                    "stash" => Page::Stash,
+                    "blame" => Page::Blame,
+                    "settings" => Page::Settings,
+                    "checkout" => Page::Checkout,
+                    _ => Page::Workspace,
+                };
+                this.set_page(page, cx);
+            }
+        }
+
+        if std::env::var_os("GPUISVN_DEBUG_SETUP").is_some() {
+            this.svn_setup_needed = true;
+            this.svn_setup_error = Some("模拟：未找到 SVN 可执行文件".into());
+        }
+
+        if let Ok(kind) = std::env::var("GPUISVN_DEBUG_PROMPT") {
+            let kind = match kind.as_str() {
+                "tls" => ConnectionKind::Tls,
+                "cert" => ConnectionKind::Certificate,
+                _ => ConnectionKind::Auth,
+            };
+            this.prompt = Some(ConnectionPrompt {
+                kind,
+                server: "https://example.com/svn/repo".into(),
+                suggested_username: "alice".into(),
+                legacy_tls: true,
+                trust_certificate: true,
+                remember: true,
+                error: None,
+            });
+        }
+
+        this
+    }
+
+    pub fn lang(&self) -> Lang {
+        Lang::from_code(&self.cfg.language)
+    }
+
+    /// Mirrors the app language into gpui-component, so shared widgets such as
+    /// the date picker calendar render Chinese month and weekday names.
+    pub fn sync_component_locale(&self) {
+        gpui_kit::component::set_locale(self.lang().pick("zh-CN", "en"));
+    }
+
+    pub fn set_page(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page == page {
+            return;
+        }
+        self.page = page;
+        match page {
+            Page::Log if self.logs.is_empty() => self.load_logs(cx),
+            Page::Update if self.incoming.is_none() => self.load_incoming(cx),
+            Page::Settings if self.cfg.proxy_mode == "auto" => self.refresh_proxy_detection(cx),
+            _ => {}
+        }
+        cx.notify();
+    }
+
+    pub fn pick_and_open(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            if let Some(folder) = svn_bridge::pick_folder().await {
+                let _ = this.update(cx, |this, cx| this.open_workspace(folder, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn open_workspace(&mut self, path: String, cx: &mut Context<Self>) {
+        self.current_path = Some(path.clone());
+        self.cfg.remember_workspace(&path);
+        self.statuses.clear();
+        self.info = None;
+        self.selected_file = None;
+        self.abort_diff_task();
+        self.diff = None;
+        self.reset_preview();
+        self.diff_loading = false;
+        self.clear_log_diff();
+        self.conflict.reset();
+        self.commit_selected.clear();
+        self.logs.clear();
+        self.incoming = None;
+        self.error = None;
+        self.notice = None;
+        self.refresh_workspace(cx);
+    }
+
+    /// Reveals a project folder in the system file manager.
+    pub fn reveal_project(&mut self, path: String, cx: &mut Context<Self>) {
+        svn_bridge::open_in("path", &path);
+        cx.notify();
+    }
+
+    /// Copies a project path to the clipboard.
+    pub fn copy_project_path(&mut self, path: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(path));
+        self.notice = Some(self.lang().pick("路径已复制", "Path copied").into());
+        cx.notify();
+    }
+
+    /// 按工作副本相对路径查找状态条目（属性页启用条件用）。
+    pub fn status_for_path(&self, file: &str) -> Option<&svn_core::SvnStatus> {
+        self.statuses.iter().find(|status| status.path == file)
+    }
+
+    /// 在系统文件管理器中显示工作副本内的目标（对应旧版 revealWorkspaceFile）。
+    pub fn reveal_file(&mut self, file: String, _cx: &mut Context<Self>) {
+        let Some(full) = self
+            .current_path
+            .as_deref()
+            .and_then(|workspace| workspace_join(workspace, &file))
+        else {
+            return;
+        };
+        svn_bridge::reveal_in_manager(&full.to_string_lossy());
+    }
+
+    /// 复制工作副本内目标的相对或绝对路径。
+    pub fn copy_file_path(&mut self, file: String, absolute: bool, cx: &mut Context<Self>) {
+        let value = if absolute {
+            self.current_path
+                .as_deref()
+                .and_then(|workspace| workspace_join(workspace, &file))
+                .map(|full| full.to_string_lossy().into_owned())
+                .unwrap_or(file)
+        } else {
+            file
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(value));
+        self.notice = Some(self.lang().pick("路径已复制", "Path copied").into());
+        cx.notify();
+    }
+
+    /// 检查 GitHub Releases 是否有新版本；启动自动一次，设置页可手动重试。
+    pub fn check_for_updates(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.update_state == crate::update::UpdateState::Checking {
+            return;
+        }
+        self.update_state = crate::update::UpdateState::Checking;
+        cx.notify();
+        // 仓库尚未发布 Release 时，可用环境变量模拟"发现新版本"以验收提示 UI。
+        if std::env::var("GPUISVN_DEBUG_UPDATE").is_ok() {
+            self.update_state = crate::update::UpdateState::Available;
+            self.update_latest = Some("9.9.9".into());
+            cx.notify();
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let result = svn_bridge::run(async { crate::update::fetch_latest_release() }).await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                match result {
+                    Ok(Some(info)) => {
+                        this.update_state = crate::update::UpdateState::Available;
+                        this.update_latest = Some(info.version);
+                        this.update_release_url = info.url;
+                    }
+                    Ok(None) => this.update_state = crate::update::UpdateState::UpToDate,
+                    Err(_) => this.update_state = crate::update::UpdateState::Failed,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 打开发布页；检查成功后直接指向对应的 Release 页面。
+    pub fn open_release_page(&mut self, _cx: &mut Context<Self>) {
+        let url = self.update_release_url.clone();
+        svn_bridge::open_url(&url);
+    }
+
+    /// 复制当前可执行文件路径，便于手动配置 PATH。
+    pub fn copy_exe_path(&mut self, cx: &mut Context<Self>) {
+        let Ok(exe) = std::env::current_exe() else {
+            return;
+        };
+        cx.write_to_clipboard(ClipboardItem::new_string(
+            exe.to_string_lossy().into_owned(),
+        ));
+        self.notice = Some(self.lang().pick("路径已复制", "Path copied").into());
+        cx.notify();
+    }
+
+    /// 安装 gpuisvn 命令行入口：类 Unix 创建符号链接，Windows 便携版仅提示。
+    pub fn install_cli_launcher(&mut self, cx: &mut Context<Self>) {
+        #[cfg(windows)]
+        {
+            self.error = Some(
+                self.lang()
+                    .pick(
+                        "Windows 为便携版：请把 GpuiSVN.exe 所在目录加入 PATH，或直接在解压目录运行。",
+                        "Windows ships as a portable zip: add the folder containing GpuiSVN.exe to PATH, or run it from that folder.",
+                    )
+                    .to_string(),
+            );
+        }
+        #[cfg(unix)]
+        {
+            let Ok(exe) = std::env::current_exe() else {
+                self.error = Some(
+                    self.lang()
+                        .pick(
+                            "无法定位当前可执行文件",
+                            "Failed to locate the current executable",
+                        )
+                        .to_string(),
+                );
+                cx.notify();
+                return;
+            };
+            match crate::update::install_cli_symlink(&exe) {
+                Ok(link) => {
+                    let link = link.display().to_string();
+                    self.notice = Some(match self.lang() {
+                        crate::i18n::Lang::ZhCn => {
+                            format!("已安装 {link}，重开终端后可运行 gpuisvn")
+                        }
+                        crate::i18n::Lang::EnUs => {
+                            format!("Installed {link}; run gpuisvn in a new terminal")
+                        }
+                    });
+                }
+                Err(error) => self.error = Some(error),
+            }
+        }
+        cx.notify();
+    }
+
+    /// Moves a project entry in the sidebar list; only the order is persisted.
+    pub fn move_project(&mut self, path: &str, offset: isize, cx: &mut Context<Self>) {
+        let Some(index) = self
+            .cfg
+            .recent_workspaces
+            .iter()
+            .position(|item| item == path)
+        else {
+            return;
+        };
+        let target = index as isize + offset;
+        if target < 0 || target >= self.cfg.recent_workspaces.len() as isize {
+            return;
+        }
+        let path = self.cfg.recent_workspaces.remove(index);
+        self.cfg.recent_workspaces.insert(target as usize, path);
+        self.cfg.save();
+        cx.notify();
+    }
+
+    /// Moves `source` to the position of `target`, used by sidebar drag and drop.
+    pub fn reorder_project(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
+        if self.busy || source == target {
+            return;
+        }
+        let Some(from) = self
+            .cfg
+            .recent_workspaces
+            .iter()
+            .position(|item| item == source)
+        else {
+            return;
+        };
+        let Some(to) = self
+            .cfg
+            .recent_workspaces
+            .iter()
+            .position(|item| item == target)
+        else {
+            return;
+        };
+        let path = self.cfg.recent_workspaces.remove(from);
+        self.cfg.recent_workspaces.insert(to, path);
+        self.cfg.save();
+        cx.notify();
+    }
+
+    /// Removes a project from the sidebar list without touching the working copy.
+    pub fn remove_project(&mut self, path: &str, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.cfg.recent_workspaces.retain(|item| item != path);
+        if self.current_path.as_deref() == Some(path) {
+            let next = self.cfg.recent_workspaces.first().cloned();
+            self.current_path = None;
+            self.info = None;
+            self.statuses.clear();
+            self.selected_file = None;
+            self.abort_diff_task();
+            self.diff = None;
+            self.reset_preview();
+            self.diff_loading = false;
+            self.clear_log_diff();
+            self.commit_selected.clear();
+            self.logs.clear();
+            self.incoming = None;
+            self.conflict.reset();
+            self.cfg.last_workspace = None;
+            if let Some(next) = next {
+                self.open_workspace(next, cx);
+            }
+        } else if self.cfg.last_workspace.as_deref() == Some(path) {
+            self.cfg.last_workspace = self.current_path.clone();
+        }
+        self.cfg.save();
+        self.notice = Some(self.lang().pick("已从列表移除", "Removed from list").into());
+        cx.notify();
+    }
+
+    pub fn refresh_current(&mut self, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Log => self.load_logs(cx),
+            Page::Update => self.load_incoming(cx),
+            _ => self.refresh_workspace(cx),
+        }
+    }
+
+    pub fn refresh_workspace(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        self.loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let info = svn_bridge::run({
+                let path = path.clone();
+                async move { svn_core::svn::info(&path).await.map_err(|e| e.to_string()) }
+            })
+            .await;
+            let status = svn_bridge::run({
+                let path = path.clone();
+                async move {
+                    svn_core::svn::status(&path)
+                        .await
+                        .map_err(|e| e.to_string())
+                }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.loading = false;
+                match info {
+                    Ok(info) => this.info = Some(info),
+                    Err(error) => this.fail_with_retry(error, RetryAction::Refresh, cx),
+                }
+                match status {
+                    Ok(list) => {
+                        this.commit_selected
+                            .retain(|path| list.iter().any(|file| &file.path == path));
+                        this.selected_files
+                            .retain(|path| list.iter().any(|file| &file.path == path));
+                        if let Some(review) = this.revert_review.as_mut() {
+                            // paths 与 groups 按下标配对，必须同步剔除。
+                            let pairs: Vec<(String, Vec<svn_core::SvnStatus>)> = review
+                                .paths
+                                .drain(..)
+                                .zip(review.groups.drain(..))
+                                .filter(|(path, _)| list.iter().any(|file| &file.path == path))
+                                .collect();
+                            for (path, group) in pairs {
+                                review.paths.push(path);
+                                review.groups.push(group);
+                            }
+                        }
+                        if std::env::var_os("GPUISVN_DEBUG").is_some() {
+                            eprintln!("[gpuisvn] workspace loaded: {} file(s)", list.len());
+                        }
+                        this.statuses = list;
+                        if this.selected_file.is_none() {
+                            if let Ok(file) = std::env::var("GPUISVN_DEBUG_FILE") {
+                                this.select_file(file, cx);
+                            }
+                        }
+                        if let Ok(file) = std::env::var("GPUISVN_DEBUG_PROPERTY") {
+                            this.select_property_file(file, cx);
+                        }
+                    }
+                    Err(error) => this.fail_with_retry(error, RetryAction::Refresh, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn select_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if self.selected_file.as_deref() == Some(path.as_str()) {
+            // 已取消或失败（diff 为空且不在加载）时，再点同一个文件应当重新读取。
+            let already_showing = self.diff_loading
+                || self.diff.is_some()
+                || self.conflict.owner_file.as_deref() == Some(path.as_str());
+            if already_showing {
+                return;
+            }
+        }
+        // 切走旧文件时立即中止仍在跑的 `svn diff`，不必等它跑完。
+        self.abort_diff_task();
+        self.selected_file = Some(path.clone());
+        self.diff = None;
+        self.reset_preview();
+        self.diff_loading = false;
+        self.diff_scroll
+            .0
+            .borrow_mut()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
+        self.conflict.reset();
+        let conflicted = self
+            .statuses
+            .iter()
+            .any(|file| file.path == path && model::is_conflicted(file));
+        if conflicted {
+            self.load_conflict(path, cx);
+            return;
+        }
+        self.diff_loading = true;
+        self.diff_request = Some(path.clone());
+        cx.notify();
+        let Some(workspace) = self.current_path.clone() else {
+            self.diff_loading = false;
+            self.diff_request = None;
+            return;
+        };
+        let expected = path.clone();
+        let file_for_task = path.clone();
+        let handle = svn_bridge::spawn(async move {
+            // 与旧版前端一致走 file_preview：目录/图片/二进制先分类，
+            // 文本差异由内部的 diff_for_display 流式计算并在本地校验后
+            // 强制重试，中文被 SVN 标成二进制的文件仍能看到差异。
+            svn_core::svn::file_preview(&workspace, &file_for_task, None, None)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.diff_task = Some(handle.abort_handle());
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                // 用户已经切走或点了取消：晚到的结果（含被中止的）直接丢弃。
+                if this.diff_request.as_deref() != Some(expected.as_str()) {
+                    return;
+                }
+                this.diff_task = None;
+                this.diff_request = None;
+                this.diff_loading = false;
+                match result {
+                    Ok(Ok(preview)) => {
+                        this.preview_kind = Some(preview.preview_kind);
+                        this.preview_can_open = preview.can_open;
+                        this.preview_image = preview.image_data.as_deref().and_then(|url| {
+                            let (mime, bytes) = svn_core::svn::decode_image_data(url)?;
+                            let format = ImageFormat::from_mime_type(mime)?;
+                            Some(Arc::new(Image::from_bytes(format, bytes)))
+                        });
+                        this.diff = Some(preview.result);
+                    }
+                    Ok(Err(error)) => {
+                        this.fail_with_retry(error, RetryAction::Diff(expected.clone()), cx)
+                    }
+                    // 被取消：状态已由取消方清理，不弹错误也不重置。
+                    Err(_cancelled) => {}
+                }
+                this.sync_experimental_diff(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 中止正在计算的 diff 并清掉它的请求标记（不动界面显示）。
+    fn abort_diff_task(&mut self) {
+        if let Some(task) = self.diff_task.take() {
+            task.abort();
+        }
+        self.diff_request = None;
+    }
+
+    /// 清空文件预览元数据，与 `diff = None` 配套使用。
+    fn reset_preview(&mut self) {
+        self.preview_kind = None;
+        self.preview_image = None;
+        self.preview_can_open = false;
+    }
+
+    /// 撤销/删除/解决成功后，若右栏正展示受影响文件（含目录下文件），
+    /// 清空选中与 diff/预览/冲突状态，避免残留旧内容且挡住重复点击刷新。
+    fn invalidate_selection_if_affected(&mut self, paths: &[String]) {
+        let Some(selected) = self.selected_file.as_deref() else {
+            return;
+        };
+        let hit = paths
+            .iter()
+            .any(|path| selected == path.as_str() || selected.starts_with(&format!("{path}/")));
+        if !hit {
+            return;
+        }
+        self.abort_diff_task();
+        self.selected_file = None;
+        self.diff = None;
+        self.reset_preview();
+        self.diff_loading = false;
+        self.diff_state = None;
+        self.conflict.reset();
+        self.conflict_diff_state = None;
+    }
+
+    /// 实验性开关开启时把当前 diff 文本解析进 DiffState 视图；关闭或解析失败
+    /// 时清空实体，渲染层自动回退到旧虚拟列表。
+    fn sync_experimental_diff(&mut self, cx: &mut Context<Self>) {
+        Self::sync_diff_view(
+            &mut self.diff_state,
+            self.diff.as_ref(),
+            self.diff_split,
+            self.cfg.experimental_features,
+            cx,
+        );
+        Self::sync_diff_view(
+            &mut self.log_diff_state,
+            self.log_diff.as_ref(),
+            self.log_diff_split,
+            self.cfg.experimental_features,
+            cx,
+        );
+    }
+
+    fn sync_diff_view(
+        slot: &mut Option<Entity<DiffState>>,
+        display: Option<&svn_core::svn::DiffDisplay>,
+        split: bool,
+        enabled: bool,
+        cx: &mut Context<AppView>,
+    ) {
+        let mode = if split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        let Some(text) = display
+            .filter(|display| {
+                enabled
+                    && !display.truncated
+                    && display.diff.len() <= EXPERIMENTAL_DIFF_PARSE_MAX_BYTES
+                    && !display.diff.trim().is_empty()
+            })
+            .map(|display| display.diff.as_str())
+        else {
+            *slot = None;
+            return;
+        };
+        let text = strip_svn_property_sections(text);
+        let Ok(files) = DiffFile::parse_with(&text, DiffParseOptions::new().truncated_hunks(true))
+        else {
+            *slot = None;
+            return;
+        };
+        if files.is_empty() {
+            *slot = None;
+            return;
+        }
+        match slot.as_ref() {
+            Some(state) => state.update(cx, |state, cx| {
+                state.set_files(files, cx);
+                state.set_mode(mode, cx);
+            }),
+            None => {
+                *slot = Some(cx.new(|cx| DiffState::new(files, cx).with_mode(mode)));
+            }
+        }
+    }
+
+    /// 设置页的实验性功能开关。
+    pub fn set_experimental_features(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.cfg.experimental_features == on {
+            return;
+        }
+        self.cfg.experimental_features = on;
+        self.cfg.save();
+        self.sync_experimental_diff(cx);
+        self.sync_conflict_view(cx);
+        cx.notify();
+    }
+
+    /// 工作区实验性 diff 的行内 / 并排切换。
+    pub fn set_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.diff_split = split;
+        let mode = if split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        if let Some(state) = self.diff_state.clone() {
+            state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
+        cx.notify();
+    }
+
+    /// 日志实验性 diff 的行内 / 并排切换。
+    pub fn set_log_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
+        self.log_diff_split = split;
+        let mode = if split {
+            DiffMode::Split
+        } else {
+            DiffMode::Unified
+        };
+        if let Some(state) = self.log_diff_state.clone() {
+            state.update(cx, |state, cx| state.set_mode(mode, cx));
+        }
+        cx.notify();
+    }
+
+    /// 用户手动取消工作区 diff：停止 `svn diff` 并清空加载状态。
+    pub fn cancel_diff(&mut self, cx: &mut Context<Self>) {
+        if !self.diff_loading {
+            return;
+        }
+        self.abort_diff_task();
+        self.diff_loading = false;
+        cx.notify();
+    }
+
+    /// Returns one line of the working-copy diff for the virtual list.
+    pub fn diff_line(&self, index: usize) -> Option<&str> {
+        let diff = self.diff.as_ref()?;
+        svn_core::diff_document::line_at(&diff.diff, &diff.line_offsets, index)
+    }
+
+    /// Returns one line of the selected revision's diff for the virtual list.
+    pub fn log_diff_line(&self, index: usize) -> Option<&str> {
+        let diff = self.log_diff.as_ref()?;
+        svn_core::diff_document::line_at(&diff.diff, &diff.line_offsets, index)
+    }
+
+    pub fn load_conflict(&mut self, file: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        self.conflict.begin(file.clone());
+        self.conflict_diff_state = None;
+        cx.notify();
+        let task_file = file.clone();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::conflict_details(&workspace, &task_file)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.conflict.owner_file.as_deref() != Some(file.as_str()) {
+                    return;
+                }
+                match result {
+                    Ok(details) => {
+                        if std::env::var_os("GPUISVN_DEBUG").is_some() {
+                            eprintln!(
+                                "[gpuisvn] conflict loaded: text={} property={} tree={}",
+                                details.text, details.property, details.tree
+                            );
+                        }
+                        this.conflict_scroll.set_offset(point(px(0.), px(0.)));
+                        this.conflict.set_details(details);
+                        this.sync_conflict_view(cx);
+                    }
+                    Err(error) => {
+                        this.conflict.loading = false;
+                        this.conflict.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_conflict_resolution(&mut self, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(file)) = (self.current_path.clone(), self.selected_file.clone())
+        else {
+            return;
+        };
+        if !self.conflict_can_apply(cx) {
+            self.conflict.error = Some(
+                self.lang()
+                    .pick("请先完成冲突复核", "Review the conflict first")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let text_override = if self.conflict.free_edit {
+            Some(self.conflict_editor.read(cx).value().to_string())
+        } else {
+            None
+        };
+        let Some(resolution) = self.conflict.build_resolution(text_override) else {
+            self.conflict.error = Some(
+                self.lang()
+                    .pick("冲突选择不完整", "The conflict resolution is incomplete")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::apply_conflict(&workspace, &file, resolution)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        this.notice = Some(
+                            this.lang()
+                                .pick("冲突已解决，结果等待提交", "Conflict resolved")
+                                .into(),
+                        );
+                        this.conflict.reset();
+                        this.conflict_diff_state = None;
+                        this.diff = None;
+                        this.selected_file = None;
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => {
+                        this.conflict.error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn choose_conflict_block(
+        &mut self,
+        index: usize,
+        side: ConflictSide,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(slot) = self.conflict.choices.get_mut(index) {
+            *slot = Some(side);
+        }
+        self.conflict.strategy = TextStrategy::Blocks;
+        self.conflict.manual_text = false;
+        self.conflict.active_block = index;
+        self.mirror_conflict_choices(cx);
+        cx.notify();
+    }
+
+    /// “全部用本地 / 全部用仓库”：更新选择并同步到实验性组件视图。
+    pub fn choose_all_conflict_blocks(&mut self, side: ConflictSide, cx: &mut Context<Self>) {
+        for slot in self.conflict.choices.iter_mut() {
+            *slot = Some(side);
+        }
+        self.conflict.strategy = TextStrategy::Blocks;
+        self.conflict.manual_text = false;
+        self.conflict.active_block = 0;
+        self.mirror_conflict_choices(cx);
+        cx.notify();
+    }
+
+    /// 把 ConflictState 的逐块选择重放到实验性 Diff 视图（组件不再发用户事件，无环）。
+    fn mirror_conflict_choices(&self, cx: &mut Context<Self>) {
+        let (Some(state), Some(path)) = (
+            self.conflict_diff_state.as_ref(),
+            self.conflict.owner_file.as_ref(),
+        ) else {
+            return;
+        };
+        let choices = self.conflict.choices.clone();
+        let path = path.clone();
+        state.update(cx, |state, cx| {
+            for (index, side) in choices.iter().enumerate() {
+                let resolution = side.map(|side| match side {
+                    ConflictSide::Local => DiffConflictResolution::Current,
+                    ConflictSide::Incoming => DiffConflictResolution::Incoming,
+                    ConflictSide::Both => DiffConflictResolution::Both,
+                });
+                state.resolve_conflict(&path, index, resolution, cx);
+            }
+        });
+    }
+
+    /// 实验开关开启时把含冲突标记的工作文件解析为组件冲突视图；组件的逐块
+    /// 选择通过事件同步回 `ConflictState.choices`。解析失败或块数不一致时
+    /// 不构建，界面保持旧的块卡片。
+    fn sync_conflict_view(&mut self, cx: &mut Context<Self>) {
+        self.conflict_diff_state = None;
+        if !self.cfg.experimental_features {
+            return;
+        }
+        let Some(details) = self.conflict.details.as_ref() else {
+            return;
+        };
+        if !details.text {
+            return;
+        }
+        let (Some(working), Some(path)) =
+            (details.working.clone(), self.conflict.owner_file.clone())
+        else {
+            return;
+        };
+        let Ok(file) = DiffFile::parse_conflicts(path.as_str(), &working) else {
+            return;
+        };
+        if file.conflicts().len() != self.conflict.blocks.len() {
+            return;
+        }
+        let state = cx.new(|cx| DiffState::new([file], cx));
+        cx.subscribe(&state, |this, view, event: &DiffEvent, cx| {
+            let DiffEvent::ConflictResolved(resolved_path, index) = event else {
+                return;
+            };
+            let side = match view.read(cx).conflict_resolution(resolved_path, *index) {
+                Some(DiffConflictResolution::Current) => Some(ConflictSide::Local),
+                Some(DiffConflictResolution::Incoming) => Some(ConflictSide::Incoming),
+                Some(DiffConflictResolution::Both) => Some(ConflictSide::Both),
+                Some(_) | None => None,
+            };
+            if let Some(slot) = this.conflict.choices.get_mut(*index) {
+                *slot = side;
+            }
+            this.conflict.active_block = *index;
+            cx.notify();
+        })
+        .detach();
+        self.mirror_conflict_choices(cx);
+        self.conflict_diff_state = Some(state);
+    }
+
+    pub fn choose_conflict_property(&mut self, value: Option<String>, cx: &mut Context<Self>) {
+        let index = self.conflict.property_index;
+        if let Some(slot) = self.conflict.property_values.get_mut(index) {
+            *slot = value;
+        }
+        if let Some(reviewed) = self.conflict.property_reviewed.get_mut(index) {
+            *reviewed = true;
+        }
+        cx.notify();
+    }
+
+    pub fn conflict_can_apply(&self, cx: &Context<Self>) -> bool {
+        if self.conflict.free_edit {
+            self.conflict.details.is_some()
+                && !self.conflict.loading
+                && self.conflict.property_ready()
+                && self.conflict.tree_ready()
+                && !has_conflict_markers(&self.conflict_editor.read(cx).value())
+        } else {
+            self.conflict.can_apply()
+        }
+    }
+
+    fn conflict_edit_seed(&self) -> String {
+        self.conflict
+            .resolved_text()
+            .or_else(|| {
+                self.conflict
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.working.clone())
+            })
+            .unwrap_or_default()
+    }
+
+    pub fn start_conflict_free_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.details.is_none() {
+            return;
+        }
+        let seed = self.conflict_edit_seed();
+        self.conflict.free_edit = true;
+        self.conflict.manual_text = false;
+        self.conflict_editor.update(cx, |editor, cx| {
+            editor.set_value(seed, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn reset_conflict_free_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.conflict.free_edit {
+            return;
+        }
+        let seed = self.conflict_edit_seed();
+        self.conflict_editor.update(cx, |editor, cx| {
+            editor.set_value(seed, window, cx);
+        });
+        cx.notify();
+    }
+
+    pub fn move_conflict_block(&mut self, delta: isize, cx: &mut Context<Self>) {
+        let total = self.conflict.blocks.len();
+        if total == 0 {
+            return;
+        }
+        let current = self.conflict.active_block.min(total - 1) as isize;
+        let next = (current + delta).clamp(0, total as isize - 1) as usize;
+        self.conflict.active_block = next;
+        self.conflict_scroll.scroll_to_item(next);
+        if std::env::var_os("GPUISVN_DEBUG").is_some() {
+            eprintln!("[gpuisvn] conflict block -> {}", next + 1);
+        }
+        cx.notify();
+    }
+
+    fn on_prev_conflict(&mut self, _: &PrevConflictBlock, _: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.details.is_some() {
+            self.move_conflict_block(-1, cx);
+        }
+    }
+
+    fn on_next_conflict(&mut self, _: &NextConflictBlock, _: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.details.is_some() {
+            self.move_conflict_block(1, cx);
+        }
+    }
+
+    fn on_toggle_conflict_editor(
+        &mut self,
+        _: &ToggleConflictEditor,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.conflict.details.is_none() {
+            return;
+        }
+        if self.conflict.free_edit {
+            self.conflict.free_edit = false;
+            cx.notify();
+        } else {
+            self.start_conflict_free_edit(window, cx);
+        }
+    }
+
+    fn on_apply_conflict(&mut self, _: &ApplyConflict, _: &mut Window, cx: &mut Context<Self>) {
+        if self.conflict.details.is_some() {
+            self.apply_conflict_resolution(cx);
+        }
+    }
+
+    pub fn run_file_action(&mut self, path: String, action: FileAction, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let files = vec![path.clone()];
+                match action {
+                    FileAction::Add => svn_core::svn::add(&workspace, &files)
+                        .await
+                        .map_err(|e| e.to_string()),
+                    FileAction::Delete => {
+                        let full = workspace_join(&workspace, &path);
+                        let result = match full.as_ref() {
+                            Some(full) if full.is_dir() => std::fs::remove_dir_all(full),
+                            Some(full) if full.exists() => std::fs::remove_file(full),
+                            _ => {
+                                return svn_core::svn::delete(&workspace, &files)
+                                    .await
+                                    .map_err(|e| e.to_string());
+                            }
+                        };
+                        result
+                            .map(|_| String::from("已删除本地文件"))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(message) => {
+                        this.notice = Some(message.lines().last().unwrap_or("完成").to_string())
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                this.refresh_workspace(cx);
+                // 属性页发起的单文件动作：详情面板需重读目标才能反映新状态。
+                if matches!(this.page, Page::Properties) {
+                    if let Some(selected) = this.prop_selected_file.clone() {
+                        this.select_property_file(selected, cx);
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    /// 打开撤销确认浮层并异步加载影响范围（对应旧版 svn_revert_preview 流程）。
+    /// 支持多个目标：revert_reviewed 要求一次审查一个范围，逐目标缓存预览后依次执行。
+    pub fn start_revert_review(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let groups = vec![Vec::new(); paths.len()];
+        self.revert_review = Some(RevertReview {
+            paths: paths.clone(),
+            groups,
+            collapsed: Default::default(),
+            loading: true,
+            error: None,
+        });
+        cx.notify();
+        self.load_revert_preview(paths, cx);
+    }
+
+    fn load_revert_preview(&mut self, paths: Vec<String>, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let mut groups = Vec::with_capacity(paths.len());
+                for path in &paths {
+                    match svn_core::svn::revert_preview(&workspace, path).await {
+                        Ok(entries) => groups.push(entries),
+                        Err(error) => return Err(format!("{path}: {error}")),
+                    }
+                }
+                Ok(groups)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(review) = this.revert_review.as_mut() else {
+                    return;
+                };
+                review.loading = false;
+                match result {
+                    Ok(groups) => review.groups = groups,
+                    Err(error) => review.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn dismiss_revert_review(&mut self, cx: &mut Context<Self>) {
+        self.revert_review = None;
+        cx.notify();
+    }
+
+    pub fn toggle_revert_collapse(&mut self, path: &str, cx: &mut Context<Self>) {
+        let Some(review) = self.revert_review.as_mut() else {
+            return;
+        };
+        if !review.collapsed.remove(path) {
+            review.collapsed.insert(path.to_string());
+        }
+        cx.notify();
+    }
+
+    pub fn reload_revert_review(&mut self, cx: &mut Context<Self>) {
+        let Some(review) = self.revert_review.as_mut() else {
+            return;
+        };
+        let paths = review.paths.clone();
+        review.loading = true;
+        review.error = None;
+        cx.notify();
+        self.load_revert_preview(paths, cx);
+    }
+
+    /// 用确认时缓存的预览逐目标调用 revert_reviewed：状态被后台刷新改变时后端会拒绝执行。
+    pub fn confirm_revert_review(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let Some(review) = self.revert_review.as_ref() else {
+            return;
+        };
+        if review.loading || review.error.is_some() || review.groups.is_empty() {
+            return;
+        }
+        let scopes: Vec<(String, Vec<svn_core::SvnStatus>)> = review
+            .paths
+            .iter()
+            .cloned()
+            .zip(review.groups.iter().cloned())
+            .collect();
+        let affected: Vec<String> = review.paths.clone();
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let mut failures = Vec::new();
+                let mut done = 0usize;
+                for (path, preview) in &scopes {
+                    let outcome = svn_core::svn::revert_reviewed(
+                        &workspace,
+                        std::slice::from_ref(path),
+                        Some(preview),
+                    )
+                    .await;
+                    match outcome {
+                        Ok(_) => done += 1,
+                        Err(error) => failures.push(format!("{path}: {error}")),
+                    }
+                }
+                if failures.is_empty() {
+                    Ok(done)
+                } else {
+                    Err(failures.join("\n"))
+                }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(done) => {
+                        this.revert_review = None;
+                        this.selected_files.clear();
+                        this.invalidate_selection_if_affected(&affected);
+                        this.notice = Some(format!("已撤销 {done} 个目标"));
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => {
+                        // 影响范围已变化：保持浮层打开，展示错误并允许重新检查。
+                        if let Some(review) = this.revert_review.as_mut() {
+                            review.error = Some(error);
+                        } else {
+                            this.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_file_selection(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.selected_files.remove(&path) {
+            self.selected_files.insert(path);
+        }
+        cx.notify();
+    }
+
+    pub fn set_file_selection(&mut self, paths: Vec<String>, select: bool, cx: &mut Context<Self>) {
+        if select {
+            self.selected_files.extend(paths);
+        } else {
+            for path in paths {
+                self.selected_files.remove(&path);
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_file_selection(&mut self, cx: &mut Context<Self>) {
+        self.selected_files.clear();
+        cx.notify();
+    }
+
+    /// 批量加入版本控制/标记冲突已解决：非破坏性，直接执行。
+    pub fn run_batch_op(&mut self, op: BatchOp, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let affected: Vec<String> = match &op {
+            BatchOp::Add(files) | BatchOp::Delete(files) | BatchOp::Resolve(files) => files.clone(),
+        };
+        self.busy = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                match op {
+                    BatchOp::Add(files) => {
+                        let count = files.len();
+                        svn_core::svn::add(&workspace, &files)
+                            .await
+                            .map(move |_| format!("已标记 {count} 个文件加入版本控制"))
+                            .map_err(|e| e.to_string())
+                    }
+                    BatchOp::Resolve(files) => {
+                        let count = files.len();
+                        svn_core::svn::resolve(&workspace, &files, "working")
+                            .await
+                            .map(|_| format!("已按本地版本标记 {count} 个冲突为已解决"))
+                            .map_err(|e| e.to_string())
+                    }
+                    BatchOp::Delete(files) => {
+                        let count = files.len();
+                        svn_core::svn::delete_unversioned_files(&workspace, &files)
+                            .map(|_| format!("已删除 {count} 个未纳管文件"))
+                            .map_err(|e| e.to_string())
+                    }
+                }
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                this.confirm = None;
+                match result {
+                    Ok(message) => {
+                        this.notice = Some(message);
+                        this.selected_files.clear();
+                        this.invalidate_selection_if_affected(&affected);
+                        this.refresh_workspace(cx);
+                        // 属性页发起的批量动作：详情面板需重读目标才能反映新状态。
+                        if matches!(this.page, Page::Properties) {
+                            if let Some(selected) = this.prop_selected_file.clone() {
+                                this.select_property_file(selected, cx);
+                            }
+                        }
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 删除类操作先走统一确认浮层。
+    pub fn request_batch_delete(&mut self, files: Vec<String>, cx: &mut Context<Self>) {
+        if files.is_empty() {
+            return;
+        }
+        self.confirm = Some(PendingConfirm {
+            op: BatchOp::Delete(files),
+        });
+        cx.notify();
+    }
+
+    pub fn dismiss_confirm(&mut self, cx: &mut Context<Self>) {
+        self.confirm = None;
+        cx.notify();
+    }
+
+    pub fn accept_confirm(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = self.confirm.take() else {
+            return;
+        };
+        cx.notify();
+        self.run_batch_op(pending.op, cx);
+    }
+
+    pub fn toggle_commit_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.commit_selected.remove(&path) {
+            self.commit_selected.insert(path);
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_commit_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.commit_expanded.remove(&path) {
+            self.commit_expanded.insert(path);
+        }
+        cx.notify();
+    }
+
+    /// 子树勾选：以目录下可提交文件全集为准，与搜索筛选、展开状态无关。
+    pub fn toggle_commit_dir_selection(&mut self, dir: String, cx: &mut Context<Self>) {
+        let prefix = format!("{dir}/");
+        let descendants: Vec<&String> = self
+            .statuses
+            .iter()
+            .filter(|file| {
+                model::is_committable(file) && (file.path == dir || file.path.starts_with(&prefix))
+            })
+            .map(|file| &file.path)
+            .collect();
+        if descendants.is_empty() {
+            return;
+        }
+        let all_selected = descendants
+            .iter()
+            .all(|path| self.commit_selected.contains(*path));
+        if all_selected {
+            for path in descendants {
+                self.commit_selected.remove(path);
+            }
+        } else {
+            for path in descendants {
+                self.commit_selected.insert(path.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn select_all_committable(&mut self, select: bool, cx: &mut Context<Self>) {
+        if select {
+            for file in model::filter_files(&self.statuses, StatusFilter::Modified, "") {
+                if model::is_committable(file) {
+                    self.commit_selected.insert(file.path.clone());
+                }
+            }
+        } else {
+            self.commit_selected.clear();
+        }
+        cx.notify();
+    }
+
+    pub fn submit_commit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let message = self.commit_message.read(cx).value().to_string();
+        if message.trim().is_empty() {
+            self.error = Some(
+                self.lang()
+                    .pick("请填写提交说明", "Commit message is required")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        let files: Vec<String> = self.commit_selected.iter().cloned().collect();
+        if files.is_empty() {
+            self.error = Some(
+                self.lang()
+                    .pick("请选择要提交的文件", "Select at least one file")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let commit_message = self.commit_message.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::commit(&workspace, &message, Some(&files))
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(output) => {
+                        this.notice = Some(output.lines().last().unwrap_or("提交成功").to_string());
+                        commit_message.update(cx, |state, cx| {
+                            state.set_value(String::new(), window, cx);
+                        });
+                        this.commit_selected.clear();
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.fail_with_retry(error, RetryAction::Commit, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn fail_with_retry(&mut self, error: String, retry: RetryAction, cx: &mut Context<Self>) {
+        if let Some((kind, server, suggested)) = crate::connection::parse_connection_failure(&error)
+        {
+            self.prompt = Some(ConnectionPrompt {
+                kind,
+                server,
+                suggested_username: suggested,
+                legacy_tls: true,
+                trust_certificate: true,
+                remember: true,
+                error: None,
+            });
+            self.pending_retry = Some(retry);
+            self.error = None;
+        } else {
+            self.error = Some(error);
+        }
+        cx.notify();
+    }
+
+    pub fn dismiss_connection_prompt(&mut self, cx: &mut Context<Self>) {
+        self.prompt = None;
+        self.pending_retry = None;
+        cx.notify();
+    }
+
+    pub fn set_security_option(
+        &mut self,
+        legacy_tls: Option<bool>,
+        trust_certificate: Option<bool>,
+        remember: Option<bool>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(prompt) = self.prompt.as_mut() {
+            if let Some(value) = legacy_tls {
+                prompt.legacy_tls = value;
+            }
+            if let Some(value) = trust_certificate {
+                prompt.trust_certificate = value;
+            }
+            if let Some(value) = remember {
+                prompt.remember = value;
+            }
+            cx.notify();
+        }
+    }
+
+    pub fn toggle_prompt_remember(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.remember = !prompt.remember;
+            cx.notify();
+        }
+    }
+
+    /// Deletes a saved credential from the OS secret store and this session.
+    pub fn forget_saved_credential(
+        &mut self,
+        record: svn_core::svn::keychain::SavedCredential,
+        cx: &mut Context<Self>,
+    ) {
+        match svn_core::svn::keychain::forget_record(&record) {
+            Ok(()) => {
+                self.notice = Some(
+                    self.lang()
+                        .pick(
+                            "已从系统钥匙串删除该凭据",
+                            "Removed the credential from the system keychain",
+                        )
+                        .to_string(),
+                );
+            }
+            Err(error) => {
+                self.error = Some(format!(
+                    "{}: {error}",
+                    self.lang()
+                        .pick("删除凭据失败", "Could not remove the credential")
+                ));
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn submit_connection_prompt(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.clone() else {
+            return;
+        };
+        let mut auth_attempt: Option<(String, String)> = None;
+        let result = match prompt.kind {
+            ConnectionKind::Auth => {
+                let username = self.auth_username.read(cx).value().to_string();
+                let password = self.auth_password.read(cx).value().to_string();
+                if username.trim().is_empty() || password.is_empty() {
+                    let message = self
+                        .lang()
+                        .pick("请输入账号和密码", "Enter a username and password")
+                        .to_string();
+                    if let Some(prompt) = self.prompt.as_mut() {
+                        prompt.error = Some(message);
+                    }
+                    cx.notify();
+                    return;
+                }
+                let outcome = svn_core::svn::configure_credentials(
+                    &prompt.server,
+                    username.clone(),
+                    password.clone(),
+                )
+                .map_err(|e| e.to_string());
+                if outcome.is_ok() {
+                    auth_attempt = Some((username.trim().to_string(), password));
+                }
+                outcome
+            }
+            ConnectionKind::Tls => svn_core::svn::configure_server_security(
+                &prompt.server,
+                prompt.legacy_tls,
+                false,
+                &crate::config::app_data_dir(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+            ConnectionKind::Certificate => svn_core::svn::configure_server_security(
+                &prompt.server,
+                false,
+                prompt.trust_certificate,
+                &crate::config::app_data_dir(),
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
+        };
+        match result {
+            Ok(()) => {
+                if let Some((username, password)) = auth_attempt {
+                    if prompt.remember {
+                        if let Err(error) =
+                            svn_core::svn::keychain::remember(&prompt.server, &username, &password)
+                        {
+                            eprintln!("[gpuisvn] could not save credentials: {error}");
+                            self.notice = Some(
+                                self.lang()
+                                    .pick(
+                                        "登录成功，但凭据未能写入系统钥匙串",
+                                        "Signed in, but the password could not be saved to the system keychain",
+                                    )
+                                    .to_string(),
+                            );
+                        }
+                    } else if let Err(error) =
+                        svn_core::svn::keychain::forget(&prompt.server, &username)
+                    {
+                        eprintln!("[gpuisvn] could not drop saved credentials: {error}");
+                    }
+                }
+                if !prompt.kind.is_auth() {
+                    let (legacy, trust) = if prompt.remember {
+                        (prompt.legacy_tls, prompt.trust_certificate)
+                    } else {
+                        (false, false)
+                    };
+                    self.cfg
+                        .remember_security_exception(&prompt.server, legacy, trust);
+                }
+                self.prompt = None;
+                self.auth_password
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.retry_pending(window, cx);
+            }
+            Err(error) => {
+                if let Some(prompt) = self.prompt.as_mut() {
+                    prompt.error = Some(error);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    fn retry_pending(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(action) = self.pending_retry.take() else {
+            return;
+        };
+        self.busy = false;
+        match action {
+            RetryAction::Refresh => self.refresh_workspace(cx),
+            RetryAction::Log => self.load_logs(cx),
+            RetryAction::Incoming => self.load_incoming(cx),
+            RetryAction::Update => self.run_update(cx),
+            RetryAction::Checkout => self.run_checkout(window, cx),
+            RetryAction::Commit => self.submit_commit(window, cx),
+            RetryAction::Diff(file) => {
+                self.selected_file = None;
+                self.select_file(file, cx);
+            }
+            RetryAction::Blame(file) => self.run_blame_file(file, cx),
+        }
+    }
+
+    pub fn load_logs(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let (keyword, author, date_from, date_to) = self.log_filters(cx);
+
+        if !date_from.is_empty() && !date_to.is_empty() && date_from > date_to {
+            self.error = Some(
+                self.lang()
+                    .pick("开始日期不能晚于结束日期", "Start date is after end date")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+
+        self.log_page_anchors = vec![None];
+        self.log_has_more = true;
+        self.fetch_log_page(path, keyword, author, date_from, date_to, 0, None, cx);
+    }
+
+    /// Day selected in a log date picker as `YYYY-MM-DD`, empty when unset.
+    fn log_date_value(&self, picker: &Entity<DatePickerState>, cx: &Context<Self>) -> String {
+        picker
+            .read(cx)
+            .date_time()
+            .format("%Y-%m-%d")
+            .map(|value| value.to_string())
+            .unwrap_or_default()
+    }
+
+    /// Raw filter values sent to `svn log`.
+    fn log_filters(&self, cx: &Context<Self>) -> (String, String, String, String) {
+        (
+            self.log_keyword.read(cx).value().to_string(),
+            self.log_author.read(cx).value().to_string(),
+            self.log_date_value(&self.log_date_from, cx),
+            self.log_date_value(&self.log_date_to, cx),
+        )
+    }
+
+    /// Rows requested per page, as picked by the user.
+    pub fn log_page_size(&self) -> usize {
+        normalize_log_page_size(self.log_rows_per_page)
+    }
+
+    /// Switches the page size and reloads the log from the first page.
+    pub fn set_log_page_size(&mut self, size: usize, cx: &mut Context<Self>) {
+        let size = normalize_log_page_size(size);
+        if size == self.log_page_size() {
+            return;
+        }
+        self.log_rows_per_page = size;
+        self.cfg.log_page_size = size;
+        self.cfg.save();
+        self.log_scroll.set_offset(point(px(0.), px(0.)));
+        self.load_logs(cx);
+    }
+
+    pub fn log_next_page(&mut self, cx: &mut Context<Self>) {
+        if self.log_loading || !self.log_has_more {
+            return;
+        }
+        self.reload_log_page(self.log_page + 1, cx);
+    }
+
+    pub fn log_prev_page(&mut self, cx: &mut Context<Self>) {
+        if self.log_loading || self.log_page == 0 {
+            return;
+        }
+        self.reload_log_page(self.log_page - 1, cx);
+    }
+
+    /// Reads `page` from the repository, starting at its revision cursor.
+    fn reload_log_page(&mut self, page: usize, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let (keyword, author, date_from, date_to) = self.log_filters(cx);
+        let start_rev = self.log_page_anchors.get(page).copied().flatten();
+        self.fetch_log_page(
+            path, keyword, author, date_from, date_to, page, start_rev, cx,
+        );
+    }
+
+    /// Drops the change preview shown under the selected revision.
+    pub fn clear_log_diff(&mut self) {
+        self.abort_log_diff_task();
+        self.log_diff = None;
+        self.log_diff_loading = false;
+        self.log_diff_error = None;
+    }
+
+    /// 中止日志面板里正在计算的 diff（不动界面显示）。
+    fn abort_log_diff_task(&mut self) {
+        if let Some(task) = self.log_diff_task.take() {
+            task.abort();
+        }
+        self.log_diff_request = None;
+    }
+
+    /// 用户手动取消日志 diff：停止 `svn diff` 并清空加载状态。
+    pub fn cancel_log_diff(&mut self, cx: &mut Context<Self>) {
+        if !self.log_diff_loading {
+            return;
+        }
+        self.abort_log_diff_task();
+        self.log_diff_loading = false;
+        cx.notify();
+    }
+
+    /// Reads what a single changed path did in `revision`, so the changed paths
+    /// of a commit can be compared as text the same way the working copy is.
+    pub fn select_log_change(&mut self, revision: u64, path: String, cx: &mut Context<Self>) {
+        let request = (revision, path);
+        if self.log_diff_request.as_ref() == Some(&request)
+            && (self.log_diff.is_some() || self.log_diff_loading)
+        {
+            return;
+        }
+        // 换路径时先停掉上一个仍在跑的 `svn diff`。
+        self.abort_log_diff_task();
+        self.log_diff_request = Some(request.clone());
+        self.log_diff = None;
+        self.log_diff_error = None;
+        self.log_diff_loading = true;
+        self.log_diff_scroll
+            .0
+            .borrow_mut()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
+        cx.notify();
+        let Some(workspace) = self.current_path.clone() else {
+            self.log_diff_loading = false;
+            self.log_diff_request = None;
+            return;
+        };
+        let expected = request.clone();
+        let (revision, path) = request;
+        let handle = svn_bridge::spawn(async move {
+            // A repository-relative target also resolves paths the working
+            // copy no longer has, such as the ones a commit deleted.
+            let target = format!("^{path}");
+            svn_core::svn::diff_for_display(&workspace, &target, Some(revision), None)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.log_diff_task = Some(handle.abort_handle());
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                // A reply for a path the user already left must not land.
+                if this.log_diff_request.as_ref() != Some(&expected) {
+                    return;
+                }
+                this.log_diff_task = None;
+                // 日志页的 log_diff_request 兼任「当前展示对象」标识（头部徽章、
+                // 路径高亮、面板分支判断），成功后必须保留，只在切换/取消/翻页时清。
+                this.log_diff_loading = false;
+                match result {
+                    Ok(Ok(diff)) => this.log_diff = Some(diff),
+                    Ok(Err(error)) => this.log_diff_error = Some(error),
+                    // 被取消：状态已由取消方清理。
+                    Err(_cancelled) => {}
+                }
+                this.sync_experimental_diff(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn fetch_log_page(
+        &mut self,
+        path: String,
+        keyword: String,
+        author: String,
+        date_from: String,
+        date_to: String,
+        page: usize,
+        start_rev: Option<u64>,
+        cx: &mut Context<Self>,
+    ) {
+        let limit = self.log_page_size().max(1) as u32;
+        // The preview belongs to the rows on screen, so a new page drops it.
+        self.clear_log_diff();
+        // Paging walks revisions downward, so every page but the first starts at
+        // the revision right after the previous page's last entry.
+        let end_rev = start_rev.map(|_| 1);
+        self.log_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let keyword = keyword.trim();
+                let author = author.trim();
+                let keyword = if keyword.is_empty() {
+                    None
+                } else {
+                    Some(keyword)
+                };
+                let author = if author.is_empty() {
+                    None
+                } else {
+                    Some(author)
+                };
+                let date_from = if date_from.is_empty() {
+                    None
+                } else {
+                    Some(date_from)
+                };
+                let date_to = if date_to.is_empty() {
+                    None
+                } else {
+                    Some(date_to)
+                };
+                svn_core::svn::log(
+                    &path,
+                    Some(limit),
+                    start_rev,
+                    end_rev,
+                    keyword,
+                    author,
+                    date_from.as_deref(),
+                    date_to.as_deref(),
+                )
+                .await
+                .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.log_loading = false;
+                match result {
+                    Ok(logs) => {
+                        let next_cursor = logs
+                            .last()
+                            .map(|entry| entry.revision.saturating_sub(1))
+                            .filter(|revision| *revision >= 1);
+                        let has_more = logs.len() >= limit as usize && next_cursor.is_some();
+                        this.logs = logs;
+                        this.log_page = page;
+                        this.log_selected = this.logs.first().map(|_| 0);
+                        this.log_has_more = has_more;
+                        this.log_page_anchors.truncate(page);
+                        this.log_page_anchors.push(start_rev);
+                        if has_more {
+                            this.log_page_anchors.push(next_cursor);
+                        }
+                    }
+                    Err(error) => this.fail_with_retry(error, RetryAction::Log, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn reset_log_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [self.log_keyword.clone(), self.log_author.clone()] {
+            input.update(cx, |state, cx| state.set_value("", window, cx));
+        }
+        let (default_from, default_to) = default_log_date_range();
+        for (picker, date) in [
+            (self.log_date_from.clone(), default_from),
+            (self.log_date_to.clone(), default_to),
+        ] {
+            picker.update(cx, |state, cx| {
+                state.set_date(date, window, cx);
+            });
+        }
+        self.load_logs(cx);
+    }
+
+    pub fn load_incoming(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        self.update_loading = true;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::incoming_state(&path, 200)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.update_loading = false;
+                match result {
+                    Ok(state) => this.incoming = Some(state),
+                    Err(error) => this.fail_with_retry(error, RetryAction::Incoming, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_update(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        self.busy = true;
+        self.update_result = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::update_with_result(&path, None)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(update) => {
+                        this.notice = Some(format!(
+                            "{}: {}",
+                            this.lang().pick("更新完成", "Update complete"),
+                            update.files.len()
+                        ));
+                        this.update_result = Some(update);
+                        this.refresh_workspace(cx);
+                        this.load_incoming(cx);
+                    }
+                    Err(error) => this.fail_with_retry(error, RetryAction::Update, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn run_checkout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let url = self.checkout_url.read(cx).value().to_string();
+        let path = self.checkout_path.read(cx).value().to_string();
+        if url.trim().is_empty() || path.trim().is_empty() {
+            self.error = Some(
+                self.lang()
+                    .pick(
+                        "请填写仓库地址和目标目录",
+                        "Repository URL and target folder are required",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let target = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::checkout(&url, &target, None)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(output) => {
+                        this.notice = Some(output.lines().last().unwrap_or("检出完成").to_string());
+                        this.open_workspace(path.clone(), cx);
+                        this.set_page(Page::Workspace, cx);
+                    }
+                    Err(error) => this.fail_with_retry(error, RetryAction::Checkout, cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_checkout_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let entity = self.checkout_path.clone();
+        cx.spawn_in(window, async move |_this, cx| {
+            if let Some(folder) = svn_bridge::pick_folder().await {
+                let _ = cx.update(|window, cx| {
+                    entity.update(cx, |state, cx| state.set_value(folder, window, cx));
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn apply_svn_executable(&mut self, executable: Option<String>, cx: &mut Context<Self>) {
+        self.busy = true;
+        cx.notify();
+        let requested = executable.clone();
+        let explicit = executable.is_some();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::configure_svn_executable(requested.as_deref(), None)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(info) => {
+                        let version = info.version.clone();
+                        if let Some(executable) = executable {
+                            this.cfg.svn_executable = executable;
+                            this.cfg.save();
+                        }
+                        this.runtime = Some(info);
+                        this.svn_setup_needed = false;
+                        this.svn_setup_error = None;
+                        this.notice = Some(format!(
+                            "{} {}",
+                            this.lang().pick("已启用 SVN", "SVN ready"),
+                            version
+                        ));
+                        if explicit && this.current_path.is_some() && !this.loading {
+                            this.refresh_workspace(cx);
+                        }
+                    }
+                    Err(error) => {
+                        if this.runtime.is_none() {
+                            this.svn_setup_needed = true;
+                            this.svn_setup_error = Some(error);
+                        } else {
+                            this.error = Some(error);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn save_filter_rules(&mut self, cx: &mut Context<Self>) {
+        self.cfg.filter_rules = self.settings_filter_rules.read(cx).value().to_string();
+        self.cfg.save();
+        self.notice = Some(
+            self.lang()
+                .pick("过滤规则已保存", "Filter rules saved")
+                .into(),
+        );
+        cx.notify();
+    }
+
+    /// 当前「打开方式」对应编辑器的显示名称。
+    pub fn editor_name(&self) -> String {
+        match self.cfg.editor_preset.as_str() {
+            "vscode" => "VS Code".into(),
+            "cursor" => "Cursor".into(),
+            "sublime" => "Sublime Text".into(),
+            "zed" => "Zed".into(),
+            "idea" => "IntelliJ IDEA".into(),
+            "custom" => {
+                let command = self.cfg.editor_command.trim();
+                if command.is_empty() {
+                    self.lang()
+                        .pick("系统默认应用", "System default app")
+                        .into()
+                } else {
+                    command
+                        .split_whitespace()
+                        .next()
+                        .unwrap_or(command)
+                        .to_string()
+                }
+            }
+            _ => self
+                .lang()
+                .pick("系统默认应用", "System default app")
+                .into(),
+        }
+    }
+
+    /// 工具栏按钮提示语，例如「用 VS Code 打开」。
+    pub fn editor_tooltip(&self) -> String {
+        let name = self.editor_name();
+        match self.lang() {
+            Lang::ZhCn => format!("用 {name} 打开"),
+            Lang::EnUs => format!("Open in {name}"),
+        }
+    }
+
+    pub fn set_editor_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        let preset = match preset {
+            "vscode" | "cursor" | "sublime" | "zed" | "idea" | "custom" => preset,
+            _ => "system",
+        };
+        if self.cfg.editor_preset == preset {
+            return;
+        }
+        self.cfg.editor_preset = preset.to_string();
+        self.cfg.save();
+        cx.notify();
+    }
+
+    pub fn save_editor_command(&mut self, cx: &mut Context<Self>) {
+        let command = self
+            .settings_editor_command
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.cfg.editor_command = command.clone();
+        if !command.is_empty() {
+            self.cfg.editor_preset = "custom".into();
+        } else if self.cfg.editor_preset == "custom" {
+            self.cfg.editor_preset = "system".into();
+        }
+        self.cfg.save();
+        self.notice = Some(
+            self.lang()
+                .pick("外部编辑器已保存", "External editor saved")
+                .into(),
+        );
+        cx.notify();
+    }
+
+    /// 用设置中的开发编辑器打开文件，未配置时回退到系统默认应用。
+    ///
+    /// 预设编辑器在本机不可用时会回退，并提示用户，避免静默地什么都没发生。
+    pub fn open_in_editor(&mut self, path: &str, cx: &mut Context<Self>) {
+        let preset = self.cfg.editor_preset.clone();
+        let custom = self.cfg.editor_command.clone();
+        let configured = matches!(
+            preset.as_str(),
+            "vscode" | "cursor" | "sublime" | "zed" | "idea"
+        ) || (preset == "custom" && !custom.trim().is_empty());
+        if configured && !svn_bridge::editor_available(&preset, &custom) {
+            let name = self.editor_name();
+            self.notice = Some(match self.lang() {
+                Lang::ZhCn => format!("未检测到 {name}，已用系统默认应用打开"),
+                Lang::EnUs => {
+                    format!("{name} not found; opened with the system default app")
+                }
+            });
+        }
+        svn_bridge::open_editor(&preset, &custom, path);
+        cx.notify();
+    }
+
+    /// 顶栏「打开」按钮：选中了文件就按打开方式直接打开该文件（与差异面板一致，
+    /// 系统默认时走 OS 文件关联而非文本编辑）；没有选中文件时打开工作区目录——
+    /// 自定义编辑器可用则在编辑器中打开工程，否则回退文件管理器。
+    pub fn open_from_toolbar(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let preset = self.cfg.editor_preset.clone();
+        let custom = self.cfg.editor_command.clone();
+        let configured = matches!(
+            preset.as_str(),
+            "vscode" | "cursor" | "sublime" | "zed" | "idea"
+        ) || (preset == "custom" && !custom.trim().is_empty());
+        let available = !configured || svn_bridge::editor_available(&preset, &custom);
+        if configured && !available {
+            let name = self.editor_name();
+            self.notice = Some(match self.lang() {
+                Lang::ZhCn => format!("未检测到 {name}，已用系统默认应用打开"),
+                Lang::EnUs => {
+                    format!("{name} not found; opened with the system default app")
+                }
+            });
+        }
+        let target = match self.selected_file.clone() {
+            Some(file) if file != "." => workspace_join(&workspace, &file)
+                .map(|joined| joined.to_string_lossy().into_owned())
+                .unwrap_or(file),
+            _ => workspace.clone(),
+        };
+        if available {
+            svn_bridge::open_editor(&preset, &custom, &target);
+        } else {
+            svn_bridge::open_in("default", &target);
+        }
+        cx.notify();
+    }
+
+    /// 设置页选择外部比对工具预设。
+    pub fn set_diff_tool_preset(&mut self, preset: &str, cx: &mut Context<Self>) {
+        let preset = if svn_bridge::DIFF_TOOL_PRESETS.contains(&preset) {
+            preset
+        } else {
+            "none"
+        };
+        if self.cfg.diff_tool_preset == preset {
+            return;
+        }
+        self.cfg.diff_tool_preset = preset.to_string();
+        self.cfg.save();
+        cx.notify();
+    }
+
+    /// 保存自定义比对工具路径；非空即切换到 `custom` 预设。
+    pub fn save_diff_tool_path(&mut self, cx: &mut Context<Self>) {
+        let path = self
+            .settings_diff_tool_path
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        self.cfg.diff_tool_path = path.clone();
+        self.cfg.diff_tool_preset = if path.is_empty() {
+            "none".into()
+        } else {
+            "custom".into()
+        };
+        self.cfg.save();
+        self.notice = Some(
+            self.lang()
+                .pick("外部比对工具已保存", "External compare tool saved")
+                .into(),
+        );
+        cx.notify();
+    }
+
+    /// 用两份样例内容立刻启动外部比对工具，供设置页「测试」按钮使用。
+    pub fn test_diff_tool(&mut self, cx: &mut Context<Self>) {
+        let preset = self.cfg.diff_tool_preset.clone();
+        let custom = self.cfg.diff_tool_path.clone();
+        if preset == "none" {
+            self.notice = Some(
+                self.lang()
+                    .pick(
+                        "请先选择外部比对工具",
+                        "Pick an external compare tool first",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let dir = external_diff_dir("test")?;
+                let left = write_diff_side(&dir, "left", "sample.txt", "one\ntwo\nthree\n")?;
+                let right = write_diff_side(&dir, "right", "sample.txt", "one\n2\nthree\nfour\n")?;
+                svn_bridge::launch_diff_tool(&preset, &custom, &left, &right, None, None)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| this.report_external_diff(result, cx));
+        })
+        .detach();
+    }
+
+    /// 工作区差异的外部比对：左侧为 BASE（导出到临时目录），右侧为工作副本本体，
+    /// 外部工具里保存即直接改回工作副本。
+    pub fn open_external_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let Some(file) = self.selected_file.clone() else {
+            return;
+        };
+        let preset = self.cfg.diff_tool_preset.clone();
+        let custom = self.cfg.diff_tool_path.clone();
+        let Some(working) = workspace_join(&workspace, &file) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let base = svn_core::svn::cat(&workspace, &file, "BASE")
+                    .await
+                    .map_err(|e| e.to_string())?;
+                let dir = external_diff_dir("workspace")?;
+                let name = diff_display_name(&file);
+                let base_path = write_diff_side(&dir, "base", &name, &base)?;
+                svn_bridge::launch_diff_tool(&preset, &custom, &base_path, &working, None, None)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| this.report_external_diff(result, cx));
+        })
+        .detach();
+    }
+
+    /// 日志版本差异的外部比对：新旧修订各导出一份临时文件；
+    /// 新增或删除的文件用空内容占位，让外部工具仍能展示单侧变化。
+    pub fn open_external_log_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(diff) = self.log_diff.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let preset = self.cfg.diff_tool_preset.clone();
+        let custom = self.cfg.diff_tool_path.clone();
+        let (old_rev, new_rev, target) = (diff.old_revision, diff.new_revision, diff.path.clone());
+        if new_rev == 0 {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let old_text =
+                    match svn_core::svn::cat(&workspace, &target, &old_rev.to_string()).await {
+                        Ok(text) => text,
+                        // 该修订尚不存在（本次新增）时按空文件比对。
+                        Err(_) => String::new(),
+                    };
+                let new_text =
+                    match svn_core::svn::cat(&workspace, &target, &new_rev.to_string()).await {
+                        Ok(text) => text,
+                        // 该修订已不存在（本次删除）时按空文件比对。
+                        Err(_) => String::new(),
+                    };
+                let dir = external_diff_dir("log")?;
+                let name = diff_display_name(&target);
+                let old_path = write_diff_side(&dir, &format!("r{old_rev}"), &name, &old_text)?;
+                let new_path = write_diff_side(&dir, &format!("r{new_rev}"), &name, &new_text)?;
+                svn_bridge::launch_diff_tool(&preset, &custom, &old_path, &new_path, None, None)
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| this.report_external_diff(result, cx));
+        })
+        .detach();
+    }
+
+    /// 冲突的外部比对：本地/仓库/共同祖先各写一份临时文件（保留原文件名以命中
+    /// 语法高亮），有祖先时以工作副本本体为合并输出，可直接在外部工具里保存结果。
+    pub fn open_external_conflict_diff(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let Some(file) = self.conflict.owner_file.clone() else {
+            return;
+        };
+        let Some(details) = self.conflict.details.clone() else {
+            return;
+        };
+        let (Some(local), Some(incoming)) = (details.local.clone(), details.incoming.clone())
+        else {
+            self.error = Some(
+                self.lang()
+                    .pick(
+                        "该冲突缺少本地或仓库版本，无法用外部工具比对。",
+                        "This conflict has no local or repository side to compare.",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        };
+        let preset = self.cfg.diff_tool_preset.clone();
+        let custom = self.cfg.diff_tool_path.clone();
+        let base = details.base.clone();
+        let Some(working) = workspace_join(&workspace, &file) else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                let dir = external_diff_dir("conflict")?;
+                let name = diff_display_name(&file);
+                let left = write_diff_side(&dir, "LOCAL", &name, &local)?;
+                let right = write_diff_side(&dir, "REPOSITORY", &name, &incoming)?;
+                let base_path = match &base {
+                    Some(base) => Some(write_diff_side(&dir, "BASE", &name, base)?),
+                    None => None,
+                };
+                // 没有共同祖先时退化为两栏比对，不传合并输出，避免工具把
+                // 工作副本文件误当成第三栏输入。
+                let result_target = if base_path.is_some() {
+                    Some(working.as_path())
+                } else {
+                    None
+                };
+                svn_bridge::launch_diff_tool(
+                    &preset,
+                    &custom,
+                    &left,
+                    &right,
+                    base_path.as_deref(),
+                    result_target,
+                )
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| this.report_external_diff(result, cx));
+        })
+        .detach();
+    }
+
+    fn report_external_diff(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+        match result {
+            Ok(()) => {
+                self.notice = Some(
+                    self.lang()
+                        .pick(
+                            "已在外部比对工具中打开",
+                            "Opened in the external compare tool",
+                        )
+                        .into(),
+                );
+            }
+            Err(error) => self.error = Some(error),
+        }
+        cx.notify();
+    }
+
+    /// 外部比对按钮的悬停提示，例如「用 Beyond Compare 比对」。
+    pub fn diff_tool_tooltip(&self) -> String {
+        let name = diff_tool_display_name(&self.cfg.diff_tool_preset, &self.cfg.diff_tool_path);
+        match self.lang() {
+            Lang::ZhCn => format!("用 {name} 比对"),
+            Lang::EnUs => format!("Compare in {name}"),
+        }
+    }
+
+    /// 把当前配置与缓存密码同步给 `svn-core`。
+    fn apply_proxy_settings(&mut self) -> Result<(), String> {
+        let mode = proxy_mode_from_cfg(&self.cfg.proxy_mode);
+        let config = proxy_config_from_cfg(&self.cfg, &self.proxy_password);
+        svn_core::svn::configure_proxy(mode, config).map_err(|error| error.to_string())
+    }
+
+    pub fn set_proxy_mode(&mut self, mode: &str, cx: &mut Context<Self>) {
+        let mode = match mode {
+            "off" | "manual" => mode,
+            _ => "auto",
+        };
+        if self.cfg.proxy_mode == mode {
+            return;
+        }
+        self.cfg.proxy_mode = mode.to_string();
+        self.cfg.save();
+        // 切到手动模式时地址往往还没填，校验错误留到「保存并应用」。
+        let _ = self.apply_proxy_settings();
+        if mode == "auto" {
+            self.refresh_proxy_detection(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn save_proxy_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let host = self.settings_proxy_host.read(cx).value().trim().to_string();
+        let port = match parse_proxy_port(&self.settings_proxy_port.read(cx).value()) {
+            Ok(port) => port,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let username = self
+            .settings_proxy_username
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let password_input = self.settings_proxy_password.read(cx).value().to_string();
+        let exceptions = self
+            .settings_proxy_exceptions
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        let password_submitted = !password_input.is_empty();
+
+        let old_account = (!self.cfg.proxy_username.trim().is_empty()).then(|| {
+            (
+                self.cfg.proxy_host.clone(),
+                parse_proxy_port(&self.cfg.proxy_port).ok().flatten(),
+                self.cfg.proxy_username.clone(),
+            )
+        });
+        let new_account = (!username.is_empty()).then(|| (host.clone(), port, username.clone()));
+
+        if password_submitted && !username.is_empty() {
+            self.proxy_password = password_input;
+        } else if password_submitted || old_account != new_account {
+            // 未填写账号，或账号/地址变了而密码留空，旧密码不再适用。
+            self.proxy_password.clear();
+        }
+
+        self.cfg.proxy_host = host;
+        self.cfg.proxy_port = port.map(|port| port.to_string()).unwrap_or_default();
+        self.cfg.proxy_username = username;
+        self.cfg.proxy_exceptions = exceptions;
+        self.cfg.save();
+
+        if let Err(error) = self.apply_proxy_settings() {
+            self.error = Some(error);
+            cx.notify();
+            return;
+        }
+
+        // 钥匙串可能阻塞或弹出授权，放到后台线程处理。
+        let password = self.proxy_password.clone();
+        let password_changed = password_submitted && !self.cfg.proxy_username.is_empty();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                tokio::task::spawn_blocking(move || -> Result<(), String> {
+                    if let Some((host, port, username)) = old_account {
+                        if new_account.as_ref() != Some(&(host.clone(), port, username.clone())) {
+                            let _ = svn_core::svn::keychain::forget_proxy_password(
+                                &host, port, &username,
+                            );
+                        }
+                    }
+                    if password_changed {
+                        if let Some((host, port, username)) = new_account {
+                            if !password.is_empty() {
+                                svn_core::svn::keychain::remember_proxy_password(
+                                    &host, port, &username, &password,
+                                )
+                                .map_err(|error| error.to_string())?;
+                            }
+                        }
+                    }
+                    Ok(())
+                })
+                .await
+                .map_err(|error| format!("代理密码保存中断: {error}"))?
+            })
+            .await;
+            if let Err(error) = result {
+                let _ = this.update(cx, |this, cx| {
+                    this.error = Some(error);
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+
+        if password_submitted {
+            self.settings_proxy_password
+                .update(cx, |state, cx| state.set_value(String::new(), window, cx));
+        }
+        self.notice = Some(
+            self.lang()
+                .pick("网络代理配置已保存", "Proxy settings saved")
+                .into(),
+        );
+        cx.notify();
+    }
+
+    pub fn refresh_proxy_detection(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let detected = svn_bridge::run(async {
+                tokio::task::spawn_blocking(svn_core::svn::detect_system_proxy)
+                    .await
+                    .map_err(|error| format!("系统代理检测中断: {error}"))
+            })
+            .await
+            .unwrap_or(None);
+            let _ = this.update(cx, |this, cx| {
+                this.proxy_detected = detected;
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 选择主题：`light`、`dark` 或 `auto`（跟随系统）。
+    pub fn set_theme(&mut self, theme: &str, cx: &mut Context<Self>) {
+        let theme = match theme.to_ascii_lowercase().as_str() {
+            "light" => "light",
+            "dark" => "dark",
+            _ => "auto",
+        };
+        if self.cfg.theme != theme {
+            self.cfg.theme = theme.into();
+            self.cfg.save();
+        }
+        self.apply_theme_preference(cx);
+        cx.notify();
+    }
+
+    /// 按当前偏好重新应用主题，并同步原生窗口外观。
+    fn apply_theme_preference(&self, cx: &mut Context<Self>) {
+        cx.set_window_appearance(theme_appearance_preference(&self.cfg.theme));
+        Theme::change(
+            resolve_theme_mode(&self.cfg.theme, cx.window_appearance()),
+            None,
+            cx,
+        );
+    }
+
+    /// 工具栏按钮：在当前实际主题的相反模式间切换。
+    pub fn toggle_theme(&mut self, cx: &mut Context<Self>) {
+        let theme = if cx.theme().is_dark() {
+            "light"
+        } else {
+            "dark"
+        };
+        self.set_theme(theme, cx);
+    }
+
+    pub fn set_language(&mut self, code: &str, cx: &mut Context<Self>) {
+        let next = if Lang::from_code(code) == Lang::EnUs {
+            "en-US"
+        } else {
+            "zh-CN"
+        };
+        let changed = self.cfg.language != next;
+        if changed {
+            self.cfg.language = next.into();
+            self.cfg.save();
+        }
+        self.sync_component_locale();
+        // 已创建的日期选择器持有自己的渲染状态，语言变化后需要重新布局，
+        // 日历弹层里的月份与星期文案才会跟着切换。
+        self.log_date_from.update(cx, |_, cx| cx.notify());
+        self.log_date_to.update(cx, |_, cx| cx.notify());
+        cx.notify();
+    }
+
+    pub fn toggle_language(&mut self, cx: &mut Context<Self>) {
+        let next = if self.lang() == Lang::ZhCn {
+            "en-US"
+        } else {
+            "zh-CN"
+        };
+        self.set_language(next, cx);
+    }
+
+    pub fn search_properties(&mut self, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let query = self.prop_search.read(cx).value().to_string();
+        if query.trim().is_empty() {
+            self.prop_results.clear();
+            cx.notify();
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::workspace_search(&workspace, &query)
+                    .map(|items| items.into_iter().take(400).collect::<Vec<_>>())
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(items) => this.prop_results = items,
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 从工作区右键直接跳转属性页：回填搜索框并选中该文件，免手动搜索。
+    pub fn open_properties_for(
+        &mut self,
+        file: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_page(Page::Properties, cx);
+        self.prop_search.update(cx, |state, cx| {
+            state.set_value(file.clone(), window, cx);
+        });
+        self.search_properties(cx);
+        self.select_property_file(file, cx);
+    }
+
+    pub fn select_property_file(&mut self, file: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        self.prop_selected_file = Some(file.clone());
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::property_details(&workspace, &file)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(details) => this.prop_selected = Some(details),
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn edit_property_value(
+        &mut self,
+        name: String,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.prop_name_input
+            .update(cx, |state, cx| state.set_value(name, window, cx));
+        self.prop_value_input.update(cx, |state, cx| {
+            state.set_value(value.unwrap_or_default(), window, cx)
+        });
+        cx.notify();
+    }
+
+    pub fn clear_property_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.prop_name_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.prop_value_input
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        cx.notify();
+    }
+
+    pub fn save_property_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.prop_name_input.read(cx).value().to_string();
+        let value = self.prop_value_input.read(cx).value().to_string();
+        if name.trim().is_empty() {
+            self.error = Some(
+                self.lang()
+                    .pick("请填写属性名", "Enter a property name")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.apply_property(name, Some(value), window, cx);
+    }
+
+    pub fn delete_property_form(
+        &mut self,
+        fallback: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let typed = self.prop_name_input.read(cx).value().to_string();
+        let name = if typed.trim().is_empty() {
+            fallback.unwrap_or_default()
+        } else {
+            typed
+        };
+        if name.trim().is_empty() {
+            self.error = Some(
+                self.lang()
+                    .pick("请选择或填写要删除的属性", "Choose a property to delete")
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.apply_property(name, None, window, cx);
+    }
+
+    pub fn delete_property_named(
+        &mut self,
+        name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.apply_property(name, None, window, cx);
+    }
+
+    fn apply_property(
+        &mut self,
+        name: String,
+        value: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(workspace), Some(file)) =
+            (self.current_path.clone(), self.prop_selected_file.clone())
+        else {
+            return;
+        };
+        self.busy = true;
+        cx.notify();
+        let property_value = value.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::set_property(&workspace, &file, &name, property_value.as_deref())
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        this.notice = Some(
+                            if value.is_some() {
+                                this.lang().pick("属性已保存", "Property saved")
+                            } else {
+                                this.lang().pick("属性已删除", "Property deleted")
+                            }
+                            .to_string(),
+                        );
+                        this.prop_value_input
+                            .update(cx, |state, cx| state.set_value("", window, cx));
+                        if let Some(file) = this.prop_selected_file.clone() {
+                            this.select_property_file(file, cx);
+                        }
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 打开属性页的文件操作输入浮层。Relocate 作用于工作副本，其余针对当前选中项。
+    pub fn open_file_op(&mut self, kind: FileOpKind, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let file = self.prop_selected_file.clone().unwrap_or_default();
+        let info_url = self
+            .prop_selected
+            .as_ref()
+            .and_then(|details| details.info.as_ref())
+            .map(|info| info.url.clone())
+            .or_else(|| self.info.as_ref().map(|info| info.url.clone()))
+            .unwrap_or_default();
+        if (kind != FileOpKind::Delete && info_url.is_empty())
+            || (kind != FileOpKind::Relocate && file.is_empty())
+        {
+            return;
+        }
+        // 打开新浮层时清掉上一次操作的残留报错，避免成功执行后旧横幅误导。
+        self.error = None;
+        let placeholder = match kind {
+            FileOpKind::Restore => self
+                .lang()
+                .pick("目标版本号，例如 3", "Target revision, e.g. 3"),
+            FileOpKind::Move => self.lang().pick(
+                "目标路径（工作副本内绝对或相对，含新文件名）",
+                "Destination path inside the working copy (absolute or relative)",
+            ),
+            FileOpKind::Relocate => self.lang().pick(
+                "新的仓库根 URL（本机可填绝对路径）",
+                "New repository root URL (local path allowed)",
+            ),
+            FileOpKind::CancelAdd | FileOpKind::Delete => {
+                self.lang().pick("无需输入", "No input needed")
+            }
+        };
+        let prefill = match kind {
+            FileOpKind::Move => format!("{workspace}/{file}"),
+            // Relocate 作用于整个工作副本，预填根 URL 而不是当前选中文件的 URL。
+            FileOpKind::Relocate => self
+                .info
+                .as_ref()
+                .map(|info| info.url.clone())
+                .unwrap_or_default(),
+            _ => String::new(),
+        };
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        if !prefill.is_empty() {
+            input.update(cx, |state, cx| state.set_value(prefill, window, cx));
+        }
+        self.file_op = Some(FileOpDialog {
+            kind,
+            file,
+            input,
+            error: None,
+            versioned: self
+                .prop_selected
+                .as_ref()
+                .is_some_and(|details| details.info.is_some()),
+        });
+        cx.notify();
+    }
+
+    pub fn close_file_op(&mut self, cx: &mut Context<Self>) {
+        self.file_op = None;
+        cx.notify();
+    }
+
+    pub fn submit_file_op(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.file_op.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let lang = self.lang();
+        let value = dialog.input.read(cx).value().trim().to_string();
+        // 本机仓库常直接粘贴绝对路径，重定位时补全 file:// 前缀。
+        let value = if dialog.kind == FileOpKind::Relocate
+            && (value.starts_with('/')
+                || (value.len() >= 3
+                    && value.as_bytes()[1] == b':'
+                    && matches!(value.as_bytes()[2], b'\\' | b'/')))
+            && !value.to_ascii_lowercase().starts_with("file:")
+        {
+            format!("file://{value}")
+        } else {
+            value
+        };
+        let problem = match dialog.kind {
+            FileOpKind::Restore if parse_positive_revision(&value).is_none() => Some(lang.pick(
+                "请输入有效的正整数版本号（可带 r 前缀）",
+                "Enter a valid revision number (r-prefix allowed)",
+            )),
+            FileOpKind::Move if !valid_move_destination(&value) => Some(lang.pick(
+                "请填写不含 .svn 目录段的目标路径",
+                "Enter a destination path outside .svn",
+            )),
+            FileOpKind::Move
+                if std::path::Path::new(&value).is_absolute()
+                    && move_destination(&workspace, &value).is_none() =>
+            {
+                Some(lang.pick(
+                    "目标必须位于当前工作副本内",
+                    "Destination must be inside the working copy",
+                ))
+            }
+            FileOpKind::Relocate if !valid_relocate_url(&value) => Some(lang.pick(
+                "URL 需以 http/https/svn/svn+ssh/file 开头（本机仓库可直接填绝对路径）",
+                "URL must start with http/https/svn/svn+ssh/file (a local absolute path works too)",
+            )),
+            _ => None,
+        };
+        if let Some(message) = problem {
+            if let Some(open) = self.file_op.as_mut() {
+                open.error = Some(message.to_string());
+            }
+            cx.notify();
+            return;
+        }
+        self.file_op = None;
+        self.run_file_op(workspace, value, dialog, window, cx);
+    }
+
+    fn run_file_op(
+        &mut self,
+        workspace: String,
+        value: String,
+        dialog: FileOpDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let kind = dialog.kind;
+        let versioned = dialog.versioned;
+        let file = dialog.file;
+        self.busy = true;
+        cx.notify();
+        let file_for_task = file.clone();
+        let value_for_task = value.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                match kind {
+                    FileOpKind::Restore => {
+                        svn_core::svn::restore_file_revision(
+                            &workspace,
+                            &file_for_task,
+                            parse_positive_revision(&value_for_task).unwrap_or(0),
+                        )
+                        .await
+                    }
+                    FileOpKind::CancelAdd => {
+                        svn_core::svn::cancel_add(&workspace, &file_for_task).await
+                    }
+                    FileOpKind::Move => {
+                        // svn-core 只接受工作副本相对路径；绝对路径换算后再传。
+                        let destination =
+                            move_destination(&workspace, &value_for_task).unwrap_or(value_for_task);
+                        svn_core::svn::move_target(&workspace, &file_for_task, &destination).await
+                    }
+                    FileOpKind::Relocate => {
+                        svn_core::svn::relocate(&workspace, &value_for_task).await
+                    }
+                    FileOpKind::Delete => {
+                        if versioned {
+                            svn_core::svn::delete(&workspace, std::slice::from_ref(&file_for_task))
+                                .await
+                        } else {
+                            svn_core::svn::delete_unversioned_files(
+                                &workspace,
+                                std::slice::from_ref(&file_for_task),
+                            )
+                            .map(|_| String::new())
+                            .map_err(svn_core::svn::SvnError::CommandFailed)
+                        }
+                    }
+                }
+                .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => this.finish_file_op(kind, &file, &value, cx),
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn finish_file_op(
+        &mut self,
+        kind: FileOpKind,
+        file: &str,
+        destination: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let lang = self.lang();
+        self.notice = Some(
+            match kind {
+                FileOpKind::Restore => lang.pick("已还原所选文件", "File restored"),
+                FileOpKind::CancelAdd => lang.pick("已取消加入", "Added node unversioned"),
+                FileOpKind::Move => lang.pick("已移动到目标路径", "Moved to destination"),
+                FileOpKind::Relocate => lang.pick("已重定位工作副本", "Working copy relocated"),
+                FileOpKind::Delete => lang.pick("已删除所选目标", "Target deleted"),
+            }
+            .to_string(),
+        );
+        match kind {
+            FileOpKind::Move => {
+                self.invalidate_selection_if_affected(&[file.to_string()]);
+                let relative = self
+                    .current_path
+                    .as_deref()
+                    .and_then(|workspace| move_destination(workspace, destination));
+                self.prop_selected = None;
+                self.prop_selected_file = relative.clone();
+                if let Some(relative) = relative {
+                    self.select_property_file(relative, cx);
+                }
+            }
+            FileOpKind::Relocate => {
+                // Relocate 不改本地内容，但 info.url 变了，需要重读属性详情。
+                if let Some(selected) = self.prop_selected_file.clone() {
+                    self.select_property_file(selected, cx);
+                }
+            }
+            FileOpKind::Delete => {
+                self.invalidate_selection_if_affected(&[file.to_string()]);
+                self.prop_selected = None;
+                self.prop_selected_file = None;
+            }
+            _ => {
+                self.invalidate_selection_if_affected(&[file.to_string()]);
+                if let Some(selected) = self.prop_selected_file.clone() {
+                    self.select_property_file(selected, cx);
+                }
+            }
+        }
+        self.refresh_workspace(cx);
+    }
+
+    /// 导出选中项：系统保存对话框选一个不存在的新路径，后台执行 svn export。
+    pub fn export_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(file)) =
+            (self.current_path.clone(), self.prop_selected_file.clone())
+        else {
+            return;
+        };
+        if self
+            .prop_selected
+            .as_ref()
+            .and_then(|details| details.info.as_ref())
+            .is_none()
+        {
+            return;
+        }
+        let name = file
+            .rsplit(['/', '\\'])
+            .next()
+            .filter(|value| !value.is_empty())
+            .unwrap_or("svn")
+            .to_string();
+        let receiver = cx.prompt_for_new_path(
+            std::path::Path::new(&workspace),
+            Some(&format!("{name}-export")),
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            let Ok(Ok(Some(destination))) = receiver.await else {
+                return;
+            };
+            let destination = destination.to_string_lossy().to_string();
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.busy = true;
+                cx.notify();
+            });
+            let target = destination.clone();
+            let result = svn_bridge::run(async move {
+                svn_core::svn::export(&workspace, &file, &target)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update_in(cx, |this, _window, cx| {
+                this.busy = false;
+                match result {
+                    Ok(_) => {
+                        let lang = this.lang();
+                        this.notice = Some(format!(
+                            "{}: {}",
+                            lang.pick("已导出到", "Exported to"),
+                            destination
+                        ));
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 跳转到追溯页并立即读取目标。`file` 可以是工作副本相对路径，
+    /// 也可以是日志跳转携带的 `^/repo/path@rev` 仓库目标。
+    pub fn open_blame(&mut self, file: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.blame_file
+            .update(cx, |state, cx| state.set_value(file.clone(), window, cx));
+        self.set_page(Page::Blame, cx);
+        self.run_blame_file(file, cx);
+    }
+
+    /// 文件选择框选中的文件直接追溯，工作副本内时自动转成相对路径。
+    pub fn pick_blame_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let default_dir = self.current_path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            if let Some(picked) = svn_bridge::pick_file(default_dir).await {
+                let _ = this.update_in(cx, |this, window, cx| {
+                    let file = store_relative_path(this.current_path.as_deref(), &picked);
+                    this.open_blame(file, window, cx);
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn run_blame(&mut self, cx: &mut Context<Self>) {
+        let file = self.blame_file.read(cx).value().to_string();
+        self.run_blame_file(file, cx);
+    }
+
+    pub fn run_blame_file(&mut self, file: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        if file.trim().is_empty() {
+            return;
+        }
+        self.blame_loading = true;
+        cx.notify();
+        let task_file = file.clone();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::blame(&workspace, &task_file)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.blame_loading = false;
+                match result {
+                    Ok(lines) => this.blame_lines = lines,
+                    Err(error) => this.fail_with_retry(error, RetryAction::Blame(file.clone()), cx),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn stash_selected(&mut self, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(file)) = (self.current_path.clone(), self.selected_file.clone())
+        else {
+            return;
+        };
+        let message = self.lang().pick("手动暂存", "Manual stash").to_string();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                crate::stash::create_stash(&workspace, &file, &message).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(entry) => {
+                        this.notice = Some(format!("已暂存 {}", entry.file));
+                        this.stashes = crate::stash::load_stashes();
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn stash_unversioned_selected(&mut self, cx: &mut Context<Self>) {
+        let (Some(workspace), Some(file)) = (self.current_path.clone(), self.selected_file.clone())
+        else {
+            return;
+        };
+        if !self
+            .statuses
+            .iter()
+            .any(|status| status.path == file && status.status_code == "unversioned")
+        {
+            self.error = Some(
+                self.lang()
+                    .pick(
+                        "仅可暂存未纳管的文件或目录",
+                        "Only unversioned files or directories can be stashed",
+                    )
+                    .into(),
+            );
+            cx.notify();
+            return;
+        }
+        self.busy = true;
+        cx.notify();
+        let files = vec![file.clone()];
+        let message = self
+            .lang()
+            .pick("暂存未纳管文件", "Unversioned stash")
+            .to_string();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                crate::stash::create_unversioned_stash(&workspace, &files, &message).await
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(stash) => {
+                        this.notice = Some(format!(
+                            "{}: {}",
+                            this.lang()
+                                .pick("已暂存未纳管项", "Stashed unversioned paths"),
+                            stash.files.len()
+                        ));
+                        this.unversioned_stashes = crate::stash::load_unversioned_stashes();
+                        this.selected_file = None;
+                        this.diff = None;
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_unversioned_stash(&mut self, id: String, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let result =
+                svn_bridge::run(async move { crate::stash::apply_unversioned_stash(&id) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.notice = Some(
+                            this.lang()
+                                .pick("未纳管项已恢复到工作副本", "Unversioned paths restored")
+                                .into(),
+                        );
+                        this.unversioned_stashes = crate::stash::load_unversioned_stashes();
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_unversioned_stash(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::stash::remove_unversioned_stash(&id);
+        self.unversioned_stashes = crate::stash::load_unversioned_stashes();
+        cx.notify();
+    }
+
+    pub fn apply_stash(&mut self, id: String, cx: &mut Context<Self>) {
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let result =
+                svn_bridge::run(async move { crate::stash::apply_stash(&workspace, &id).await })
+                    .await;
+            let _ = this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.notice = Some("暂存已恢复到工作副本".into());
+                        this.stashes = crate::stash::load_stashes();
+                        this.refresh_workspace(cx);
+                    }
+                    Err(error) => this.error = Some(error),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn remove_stash(&mut self, id: String, cx: &mut Context<Self>) {
+        crate::stash::remove_stash(&id);
+        self.stashes = crate::stash::load_stashes();
+        cx.notify();
+    }
+
+    fn render_toolbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang();
+        let open_editor_tooltip = self.editor_tooltip();
+        let mut nav = h_flex().items_center().gap_1();
+        for page in Page::toolbar_pages() {
+            nav = nav.child(nav_item(page, page.title(lang), p, self.page == page, cx));
+        }
+
+        h_flex()
+            .h(px(56.))
+            .flex_none()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .bg(p.toolbar)
+            .border_b_1()
+            .border_color(p.outline_variant)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .overflow_hidden()
+                            .child(img("icons/gpuisvn.png").size(px(28.))),
+                    )
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("GpuiSVN"),
+                    ),
+            )
+            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+            .child(nav)
+            .child(div().flex_1())
+            .child(
+                Button::new("toolbar-refresh")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(lang.pick("刷新", "Refresh"))
+                    .disabled(self.loading || self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
+            )
+            .child(
+                Button::new("toolbar-open-finder")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FolderClosed)
+                    .tooltip(lang.pick("在文件管理器中打开", "Open in File Manager"))
+                    .disabled(self.current_path.is_none())
+                    .on_click(cx.listener(|this, _, _, _| {
+                        if let Some(path) = this.current_path.clone() {
+                            svn_bridge::open_in("path", &path);
+                        }
+                    })),
+            )
+            .child(
+                Button::new("toolbar-open-vscode")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ExternalLink)
+                    .tooltip(SharedString::from(open_editor_tooltip))
+                    .disabled(self.current_path.is_none())
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_from_toolbar(cx);
+                    })),
+            )
+            .child(
+                Button::new("toolbar-terminal")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SquareTerminal)
+                    .tooltip(lang.pick("在终端中打开", "Open in Terminal"))
+                    .disabled(self.current_path.is_none())
+                    .on_click(cx.listener(|this, _, _, _| {
+                        if let Some(path) = this.current_path.clone() {
+                            svn_bridge::open_in("terminal", &path);
+                        }
+                    })),
+            )
+            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+            .child(
+                Button::new("toolbar-theme")
+                    .ghost()
+                    .small()
+                    .icon(if p.dark {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    })
+                    .tooltip(lang.pick("切换主题", "Toggle theme"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+            )
+            .child(
+                Button::new("toolbar-language")
+                    .ghost()
+                    .small()
+                    .label(if lang == Lang::ZhCn { "中" } else { "EN" })
+                    .tooltip(lang.pick("切换语言", "Switch language"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_language(cx))),
+            )
+            .child(
+                Button::new("toolbar-settings")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Settings)
+                    .selected(self.page == Page::Settings)
+                    .tooltip(lang.pick("设置", "Settings"))
+                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Settings, cx))),
+            )
+            .into_any_element()
+    }
+
+    fn render_sidebar(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang();
+        let mut projects = v_flex().gap_1();
+        let total = self.cfg.recent_workspaces.len();
+        for (index, path) in self.cfg.recent_workspaces.clone().into_iter().enumerate() {
+            let active = self.current_path.as_deref() == Some(path.as_str());
+            let count = if active {
+                changed_count(&self.statuses)
+            } else {
+                0
+            };
+            projects = projects.child(project_item(
+                &path, index, total, active, count, self.busy, lang, p, cx,
+            ));
+        }
+        if self.cfg.recent_workspaces.is_empty() {
+            projects = projects.child(
+                div()
+                    .px_2()
+                    .py_4()
+                    .text_xs()
+                    .text_color(p.muted)
+                    .child(lang.pick("暂无工作副本", "No working copies yet")),
+            );
+        }
+
+        v_flex()
+            .w(px(self.cfg.sidebar_width))
+            .h_full()
+            .flex_none()
+            .border_r_1()
+            .border_color(p.outline_variant)
+            .bg(p.sidebar)
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .h(px(42.))
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(p.muted)
+                            .child(lang.pick("项目", "PROJECTS")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(p.muted)
+                            .child(format!("{}", self.cfg.recent_workspaces.len())),
+                    ),
+            )
+            .child(
+                div()
+                    .id("sidebar-projects")
+                    .flex_1()
+                    .min_h(px(0.))
+                    .overflow_y_scroll()
+                    .px_2()
+                    .child(projects),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .p_2()
+                    .border_t_1()
+                    .border_color(p.outline_variant)
+                    .child(
+                        Button::new("add-local-copy")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(lang.pick("添加本地副本", "Add local copy"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.pick_and_open(cx))),
+                    )
+                    .child(
+                        Button::new("add-remote-copy")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ArrowDown)
+                            .label(lang.pick("添加远程副本", "Add remote copy"))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Checkout, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_header(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang();
+        let repo = self
+            .info
+            .as_ref()
+            .map(|info| {
+                info.repository_root
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or(&info.repository_root)
+                    .to_string()
+            })
+            .unwrap_or_else(|| {
+                self.current_path
+                    .as_deref()
+                    .map(model::workspace_name)
+                    .unwrap_or_else(|| lang.pick("欢迎", "Welcome").to_string())
+            });
+        let revision = self
+            .info
+            .as_ref()
+            .map(|info| format!("r{}", info.revision))
+            .unwrap_or_default();
+
+        let mut right = h_flex().items_center().gap_2();
+        if let Some(error) = self.error.clone() {
+            right = right
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .items_center()
+                        .text_xs()
+                        .text_color(p.error)
+                        .child(Icon::new(IconName::CircleAlert).xsmall())
+                        .child(error),
+                )
+                .child(
+                    Button::new("dismiss-error")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Close)
+                        .tooltip(lang.pick("关闭提示", "Dismiss"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.error = None;
+                            cx.notify();
+                        })),
+                );
+        }
+        right = right.child(div().text_xs().text_color(p.muted).child(if self.busy {
+            lang.pick("操作执行中…", "Working…").to_string()
+        } else {
+            revision
+        }));
+
+        h_flex()
+            .h(px(46.))
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .px_4()
+            .bg(p.surface_low)
+            .border_b_1()
+            .border_color(p.outline_variant)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(3.)).h(px(16.)).rounded(px(2.)).bg(p.primary))
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(repo),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(p.muted)
+                            .child(format!("/ {}", self.page.title(lang))),
+                    ),
+            )
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_statusbar(&mut self, p: &Palette, _cx: &mut Context<Self>) -> AnyElement {
+        let lang = self.lang();
+        let path = self
+            .current_path
+            .clone()
+            .unwrap_or_else(|| lang.pick("未打开工作副本", "No working copy").to_string());
+        let changed = changed_count(&self.statuses);
+        let source = self
+            .runtime
+            .as_ref()
+            .map(|info| match info.source {
+                "custom" => lang.pick("自定义 SVN", "Custom SVN"),
+                "bundled" => lang.pick("内置 SVN", "Bundled SVN"),
+                _ => lang.pick("系统 SVN", "System SVN"),
+            })
+            .unwrap_or("");
+        let version = self
+            .runtime
+            .as_ref()
+            .map(|info| info.version.clone())
+            .unwrap_or_default();
+
+        let mut bar = h_flex()
+            .items_center()
+            .gap_3()
+            .child(div().overflow_hidden().child(path));
+        if let Some(notice) = self.notice.clone() {
+            bar = bar.child(div().text_color(p.success).child(notice));
+        }
+
+        let mut right = h_flex()
+            .items_center()
+            .gap_3()
+            .child(div().child(format!("{} {}", lang.pick("变更", "Changes"), changed)))
+            .child(div().child(if version.is_empty() {
+                String::new()
+            } else {
+                format!("{source} {version}")
+            }));
+        // 发现新版本时在状态栏给出可点击入口，点击后打开发布页。
+        if self.update_state == crate::update::UpdateState::Available {
+            let label = match (self.update_latest.clone(), lang) {
+                (Some(latest), crate::i18n::Lang::ZhCn) => format!("发现新版本 v{latest}"),
+                (Some(latest), crate::i18n::Lang::EnUs) => format!("Update v{latest} available"),
+                (None, _) => lang.pick("发现新版本", "Update available").to_string(),
+            };
+            let url = self.update_release_url.clone();
+            right = right.child(
+                div()
+                    .id("update-chip")
+                    .cursor_pointer()
+                    .text_color(p.primary)
+                    .child(label)
+                    .on_click(move |_: &ClickEvent, _: &mut Window, _: &mut App| {
+                        svn_bridge::open_url(&url);
+                    }),
+            );
+        }
+
+        h_flex()
+            .h(px(28.))
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .bg(p.surface_low)
+            .border_t_1()
+            .border_color(p.outline_variant)
+            .text_xs()
+            .text_color(p.muted)
+            .child(bar)
+            .child(right)
+            .into_any_element()
+    }
+
+    fn render_page(
+        &mut self,
+        p: &Palette,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        match self.page {
+            Page::Workspace => views::workspace::render(self, window, cx, p),
+            Page::Commit => views::commit::render(self, window, cx, p),
+            Page::Log => views::log::render(self, window, cx, p),
+            Page::Update => views::update::render(self, window, cx, p),
+            Page::Settings => views::settings::render(self, window, cx, p),
+            Page::Checkout => views::checkout::render(self, window, cx, p),
+            Page::Properties => views::properties::render(self, window, cx, p),
+            Page::Blame => views::blame::render(self, window, cx, p),
+            Page::Stash => views::stash::render(self, window, cx, p),
+        }
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx.theme().is_dark());
+        let toolbar = self.render_toolbar(&p, cx);
+        let sidebar = self.render_sidebar(&p, cx);
+        let header = self.render_header(&p, cx);
+        let page = self.render_page(&p, window, cx);
+        let statusbar = self.render_statusbar(&p, cx);
+        let overlay = if self.prompt.is_some() {
+            Some(views::prompt::render(self, cx, &p))
+        } else if self.revert_review.is_some() {
+            Some(views::revert_review::render(self, cx, &p))
+        } else if self.file_op.is_some() {
+            Some(views::file_op::render(self, cx, &p))
+        } else if self.confirm.is_some() {
+            Some(views::confirm::render(self, cx, &p))
+        } else if self.svn_setup_needed {
+            Some(views::setup::render(self, cx, &p))
+        } else {
+            None
+        };
+
+        let mut root = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(p.surface)
+            .text_color(p.on_surface)
+            .on_action(cx.listener(Self::on_prev_conflict))
+            .on_action(cx.listener(Self::on_next_conflict))
+            .on_action(cx.listener(Self::on_toggle_conflict_editor))
+            .on_action(cx.listener(Self::on_apply_conflict))
+            .child(toolbar)
+            .child(
+                div().flex().flex_1().min_h(px(0.)).child(sidebar).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .child(header)
+                        .child(div().flex_1().min_h(px(0.)).bg(p.surface).child(page)),
+                ),
+            )
+            .child(statusbar);
+        if let Some(overlay) = overlay {
+            root = root.child(overlay);
+        }
+        root
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum FileAction {
+    Add,
+    Delete,
+}
+
+/// 撤销确认浮层的数据：多个撤销目标、各自的影响范围预览、折叠状态与错误。
+#[derive(Clone, Debug)]
+pub struct RevertReview {
+    pub paths: Vec<String>,
+    pub groups: Vec<Vec<svn_core::SvnStatus>>,
+    pub collapsed: std::collections::BTreeSet<String>,
+    pub loading: bool,
+    pub error: Option<String>,
+}
+
+/// 工作区批量操作。Delete 需要先经确认浮层。
+#[derive(Clone, Debug)]
+pub enum BatchOp {
+    Add(Vec<String>),
+    Delete(Vec<String>),
+    Resolve(Vec<String>),
+}
+
+#[derive(Clone, Debug)]
+pub struct PendingConfirm {
+    pub op: BatchOp,
+}
+
+/// 属性页文件操作浮层的类别。导出走系统保存对话框，不经过本浮层。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileOpKind {
+    Restore,
+    CancelAdd,
+    Move,
+    Relocate,
+    Delete,
+}
+
+#[derive(Clone, Debug)]
+pub struct FileOpDialog {
+    pub kind: FileOpKind,
+    /// 工作副本相对路径；Relocate 时为空（作用于整个工作副本）。
+    pub file: String,
+    pub input: Entity<InputState>,
+    pub error: Option<String>,
+    /// 目标是否已版本化：决定删除走 svn delete 还是磁盘删除。
+    pub versioned: bool,
+}
+
+/// 还原版本号输入：仅接受 `^[1-9]\d*$` 且可落入 u64。
+pub(crate) fn parse_positive_revision(input: &str) -> Option<u64> {
+    let value = input.trim();
+    // 兼容 `r123` 写法（svn 惯例前缀），大小写均可。
+    let value = match value.strip_prefix(['r', 'R']) {
+        Some(stripped) => stripped.trim(),
+        None => value,
+    };
+    if value.is_empty() || !value.bytes().all(|b| b.is_ascii_digit()) || value.starts_with('0') {
+        return None;
+    }
+    value.parse::<u64>().ok().filter(|r| *r > 0)
+}
+
+/// 移动目标：允许绝对路径或工作副本相对路径，但任何一段都不能是 `.svn`。
+/// 绝对路径会在执行前换算为相对路径（svn-core 只接受工作副本内相对路径）。
+pub(crate) fn valid_move_destination(input: &str) -> bool {
+    let value = input.trim();
+    if value.is_empty() {
+        return false;
+    }
+    std::path::Path::new(value)
+        .components()
+        .all(|c| !matches!(&c, std::path::Component::Normal(s) if s.to_string_lossy().eq_ignore_ascii_case(".svn")))
+}
+
+/// 把移动输入换算成 svn-core 需要的工作副本相对路径；绝对路径剥掉工作区前缀。
+pub(crate) fn move_destination(workspace: &str, input: &str) -> Option<String> {
+    let value = input.trim();
+    if std::path::Path::new(value).is_absolute() {
+        relative_workspace_path(workspace, value)
+    } else {
+        Some(value.replace('\\', "/"))
+    }
+}
+
+/// 重定位 URL 的前端预检；完整语法仍由 svn-core 的 url::Url 校验。
+pub(crate) fn valid_relocate_url(input: &str) -> bool {
+    let value = input.trim().to_ascii_lowercase();
+    ["http://", "https://", "svn://", "svn+ssh://", "file://"]
+        .iter()
+        .any(|prefix| value.starts_with(prefix))
+}
+
+/// 把移动后的绝对目标换算回工作副本相对路径；不在副本内则 None。
+pub(crate) fn relative_workspace_path(workspace: &str, absolute: &str) -> Option<String> {
+    let rest = std::path::Path::new(absolute)
+        .strip_prefix(workspace.trim_end_matches('/'))
+        .ok()?;
+    let relative = rest.to_string_lossy().replace('\\', "/");
+    (!relative.is_empty()).then_some(relative)
+}
+
+/// Minimum height of one commit log row: revision/author line, message line and
+/// the row padding. Rows grow past it instead of clipping their content.
+pub const LOG_ROW_MIN_HEIGHT: f32 = 64.0;
+
+/// Page sizes offered in the commit log pager.
+pub const LOG_PAGE_SIZES: [usize; 4] = [10, 20, 50, 100];
+
+/// Rows per page used until the user picks another size.
+pub const DEFAULT_LOG_PAGE_SIZE: usize = LOG_PAGE_SIZES[0];
+
+/// Keeps a stored page size on one of the offered values.
+fn normalize_log_page_size(size: usize) -> usize {
+    if LOG_PAGE_SIZES.contains(&size) {
+        size
+    } else {
+        DEFAULT_LOG_PAGE_SIZE
+    }
+}
+
+fn proxy_mode_from_cfg(value: &str) -> svn_core::svn::ProxyMode {
+    match value {
+        "off" => svn_core::svn::ProxyMode::Off,
+        "manual" => svn_core::svn::ProxyMode::Manual,
+        _ => svn_core::svn::ProxyMode::Auto,
+    }
+}
+
+fn proxy_config_from_cfg(cfg: &Config, password: &str) -> svn_core::svn::ProxyConfig {
+    svn_core::svn::ProxyConfig {
+        host: cfg.proxy_host.clone(),
+        port: parse_proxy_port(&cfg.proxy_port).ok().flatten(),
+        username: cfg.proxy_username.clone(),
+        password: password.to_string(),
+        exceptions: cfg.proxy_exceptions.clone(),
+    }
+}
+
+fn parse_proxy_port(value: &str) -> Result<Option<u16>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    value
+        .parse::<u16>()
+        .ok()
+        .filter(|port| *port != 0)
+        .map(Some)
+        .ok_or_else(|| "代理端口必须是 1-65535 之间的数字".to_string())
+}
+
+fn load_proxy_password(cfg: &Config) -> String {
+    if cfg.proxy_username.trim().is_empty() {
+        return String::new();
+    }
+    let port = parse_proxy_port(&cfg.proxy_port).ok().flatten();
+    svn_core::svn::keychain::proxy_password(&cfg.proxy_host, port, &cfg.proxy_username)
+        .unwrap_or_default()
+}
+
+/// Date range the log filters start from: the past month, today included.
+fn default_log_date_range() -> (jiff::civil::Date, jiff::civil::Date) {
+    let today = jiff::ZonedDateTime::now().date();
+    let (year, month) = if today.month() == 1 {
+        (today.year() - 1, 12)
+    } else {
+        (today.year(), today.month() - 1)
+    };
+    let first_of_month = jiff::civil::Date::new(year, month, 1).unwrap_or(today);
+    // Clamp to the shorter month, so 31 March turns into 28/29 February.
+    let day = today.day().min(first_of_month.days_in_month());
+    let from = jiff::civil::Date::new(year, month, day).unwrap_or(today);
+    (from, today)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        move_destination, normalize_log_page_size, parse_positive_revision, parse_proxy_port,
+        proxy_mode_from_cfg, relative_workspace_path, resolve_theme_mode, store_relative_path,
+        strip_svn_property_sections, theme_appearance_preference, valid_move_destination,
+        valid_relocate_url, ThemeMode, WindowAppearance, DEFAULT_LOG_PAGE_SIZE, LOG_PAGE_SIZES,
+    };
+
+    #[test]
+    fn svn_style_diffs_parse_for_the_experimental_view() {
+        use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
+        let options = DiffParseOptions::new().truncated_hunks(true);
+        let edited = "Index: src/main.rs\n\
+            ===================================================================\n\
+            --- src/main.rs\t(revision 42)\n\
+            +++ src/main.rs\t(working copy)\n\
+            @@ -1,3 +1,4 @@\n keep\n-old\n+new\n+added\n tail\n";
+        let files = DiffFile::parse_with(edited, options).expect("svn unified diff should parse");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path(), "src/main.rs");
+        assert_eq!(files[0].additions(), 2);
+        assert_eq!(files[0].deletions(), 1);
+
+        let added = "Index: src/new.txt\n\
+            ===================================================================\n\
+            --- src/new.txt\t(nonexistent)\n\
+            +++ src/new.txt\t(working copy)\n\
+            @@ -0,0 +1,2 @@\n+one\n+two\n";
+        let files = DiffFile::parse_with(added, options).expect("svn synthetic add should parse");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].additions(), 2);
+
+        // `svn diff` appends a property section after the textual hunks; the
+        // parser must skip it instead of failing over into the fallback view.
+        let with_props = "Index: src/main.rs\n\
+            ===================================================================\n\
+            --- src/main.rs\t(revision 42)\n\
+            +++ src/main.rs\t(working copy)\n\
+            @@ -1,2 +1,2 @@\n keep\n-old\n+new\n\
+            Property changes on: src/main.rs\n\
+            ___________________________________________________________________\n\
+            Modified: svn:mime-type\n   + application/octet-stream\n";
+        let cleaned = strip_svn_property_sections(with_props);
+        let files = DiffFile::parse_with(&cleaned, options)
+            .expect("property section stripped before parsing");
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path(), "src/main.rs");
+        assert_eq!(files[0].additions(), 1);
+        assert_eq!(files[0].deletions(), 1);
+    }
+
+    #[test]
+    fn log_page_size_stays_on_an_offered_value() {
+        assert_eq!(DEFAULT_LOG_PAGE_SIZE, 10);
+        for size in LOG_PAGE_SIZES {
+            assert_eq!(normalize_log_page_size(size), size);
+        }
+        assert_eq!(normalize_log_page_size(0), DEFAULT_LOG_PAGE_SIZE);
+        assert_eq!(normalize_log_page_size(7), DEFAULT_LOG_PAGE_SIZE);
+        assert_eq!(normalize_log_page_size(1000), DEFAULT_LOG_PAGE_SIZE);
+    }
+
+    #[test]
+    fn picked_files_are_made_relative_to_the_workspace() {
+        assert_eq!(
+            store_relative_path(Some("/Users/me/wc"), "/Users/me/wc/src/main.rs"),
+            "src/main.rs"
+        );
+        assert_eq!(
+            store_relative_path(Some("/Users/me/wc"), "/Users/me/other.rs"),
+            "/Users/me/other.rs"
+        );
+        assert_eq!(
+            store_relative_path(Some("/Users/me/wc"), "/Users/me/wc"),
+            ""
+        );
+        assert_eq!(store_relative_path(None, "/tmp/a.rs"), "/tmp/a.rs");
+        // Windows 路径大小写不敏感。
+        assert_eq!(
+            store_relative_path(Some("C:\\Work\\Wc"), "c:\\work\\wc\\src\\a.rs"),
+            "src/a.rs"
+        );
+    }
+
+    #[test]
+    fn proxy_port_is_optional_and_bounded() {
+        assert_eq!(parse_proxy_port(""), Ok(None));
+        assert_eq!(parse_proxy_port(" 8080 "), Ok(Some(8080)));
+        assert_eq!(parse_proxy_port("65535"), Ok(Some(65535)));
+        for invalid in ["0", "65536", "http", "-1"] {
+            assert!(parse_proxy_port(invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn proxy_mode_values_fall_back_to_automatic() {
+        use svn_core::svn::ProxyMode;
+        assert_eq!(proxy_mode_from_cfg("off"), ProxyMode::Off);
+        assert_eq!(proxy_mode_from_cfg("manual"), ProxyMode::Manual);
+        assert_eq!(proxy_mode_from_cfg("auto"), ProxyMode::Auto);
+        assert_eq!(proxy_mode_from_cfg(""), ProxyMode::Auto);
+        assert_eq!(proxy_mode_from_cfg("unexpected"), ProxyMode::Auto);
+    }
+
+    #[test]
+    fn theme_preference_follows_the_system_only_when_auto() {
+        assert_eq!(
+            resolve_theme_mode("dark", WindowAppearance::Light),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            resolve_theme_mode("light", WindowAppearance::Dark),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            resolve_theme_mode("auto", WindowAppearance::Dark),
+            ThemeMode::Dark
+        );
+        assert_eq!(
+            resolve_theme_mode("auto", WindowAppearance::Light),
+            ThemeMode::Light
+        );
+        assert_eq!(
+            resolve_theme_mode("unexpected", WindowAppearance::Dark),
+            ThemeMode::Dark
+        );
+
+        assert_eq!(
+            theme_appearance_preference("dark"),
+            Some(WindowAppearance::Dark)
+        );
+        assert_eq!(
+            theme_appearance_preference("light"),
+            Some(WindowAppearance::Light)
+        );
+        assert_eq!(theme_appearance_preference("auto"), None);
+    }
+
+    #[test]
+    fn parses_positive_revisions_for_restore() {
+        assert_eq!(parse_positive_revision("3"), Some(3));
+        assert_eq!(parse_positive_revision("r3"), Some(3));
+        assert_eq!(parse_positive_revision(" R12 "), Some(12));
+        assert_eq!(parse_positive_revision("r"), None);
+        assert_eq!(parse_positive_revision("rx1"), None);
+        assert_eq!(parse_positive_revision(" 12 "), Some(12));
+        assert_eq!(parse_positive_revision("0"), None);
+        assert_eq!(parse_positive_revision("-1"), None);
+        assert_eq!(parse_positive_revision("1.5"), None);
+        assert_eq!(parse_positive_revision("01"), None);
+        assert_eq!(parse_positive_revision(""), None);
+        assert_eq!(parse_positive_revision("99999999999999999999999"), None);
+    }
+
+    #[test]
+    fn validates_move_destinations() {
+        assert!(valid_move_destination("/tmp/wc/new.rs"));
+        assert!(valid_move_destination("C:\\wc\\new.rs"));
+        assert!(valid_move_destination("docs/moved.txt"));
+        assert!(valid_move_destination("/tmp/wc/entry.svn/new.rs"));
+        assert!(!valid_move_destination(""));
+        assert!(!valid_move_destination("/tmp/wc/.svn/new.rs"));
+        assert!(!valid_move_destination("/tmp/wc/.SVN/new.rs"));
+        assert_eq!(
+            move_destination("/tmp/wc", "/tmp/wc/docs/moved.txt").as_deref(),
+            Some("docs/moved.txt")
+        );
+        assert_eq!(
+            move_destination("/tmp/wc", "docs/moved.txt").as_deref(),
+            Some("docs/moved.txt")
+        );
+        assert_eq!(move_destination("/tmp/wc", "/other/moved.txt"), None);
+    }
+
+    #[test]
+    fn validates_relocate_url_prefixes() {
+        assert!(valid_relocate_url("https://svn.example.com/repo"));
+        assert!(valid_relocate_url(" file:///tmp/stonesvn-repo "));
+        assert!(valid_relocate_url("SVN+SSH://host/repo"));
+        assert!(!valid_relocate_url("svn.example.com/repo"));
+        assert!(!valid_relocate_url("ftp://host/repo"));
+        assert!(!valid_relocate_url(""));
+    }
+
+    #[test]
+    fn maps_move_targets_back_to_relative_paths() {
+        assert_eq!(
+            relative_workspace_path("/tmp/stonesvn-wc", "/tmp/stonesvn-wc/docs/x.md").as_deref(),
+            Some("docs/x.md")
+        );
+        assert_eq!(
+            relative_workspace_path("/tmp/stonesvn-wc/", "/tmp/stonesvn-wc/docs/x.md").as_deref(),
+            Some("docs/x.md")
+        );
+        assert_eq!(
+            relative_workspace_path("/tmp/stonesvn-wc", "/tmp/other/x.md"),
+            None
+        );
+        assert_eq!(
+            relative_workspace_path("/tmp/stonesvn-wc", "/tmp/stonesvn-wc"),
+            None
+        );
+    }
+}
+
+/// Drag payload for reordering the sidebar project list.
+struct ProjectDrag {
+    path: String,
+}
+
+/// Ghost preview drawn under the cursor while dragging a project.
+struct ProjectDragGhost {
+    name: SharedString,
+}
+
+impl Render for ProjectDragGhost {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = palette(cx.theme().is_dark());
+        h_flex()
+            .items_center()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .max_w(px(280.))
+            .overflow_hidden()
+            .rounded(px(6.))
+            .bg(p.surface_low)
+            .border_1()
+            .border_color(p.outline_variant)
+            .child(Icon::new(IconName::Folder).xsmall().text_color(p.primary))
+            .child(div().text_sm().child(self.name.clone()))
+    }
+}
+
+fn workspace_join(workspace: &str, file: &str) -> Option<std::path::PathBuf> {
+    svn_core::resolve_workspace_child(std::path::Path::new(workspace), file).ok()
+}
+
+/// 文件选择框返回绝对路径；位于工作副本内时转成 SVN 目标的相对路径，
+/// 工作副本外（或已是仓库目标）时保持原样。
+fn store_relative_path(workspace: Option<&str>, picked: &str) -> String {
+    let Some(workspace) = workspace else {
+        return picked.to_string();
+    };
+    let normalized_workspace = workspace.replace('\\', "/");
+    let normalized_picked = picked.replace('\\', "/");
+    let base = normalized_workspace.trim_end_matches('/');
+    if base.is_empty() {
+        return picked.to_string();
+    }
+    if let Some(rest) = normalized_picked.strip_prefix(&format!("{base}/")) {
+        return rest.to_string();
+    }
+    if normalized_picked.eq_ignore_ascii_case(base) {
+        return String::new();
+    }
+    // Windows 路径大小写不敏感。
+    let base_lower = base.to_lowercase();
+    if normalized_picked
+        .to_lowercase()
+        .starts_with(&format!("{base_lower}/"))
+    {
+        return normalized_picked[base.len() + 1..].to_string();
+    }
+    picked.to_string()
+}
+
+fn nav_item(
+    page: Page,
+    label: &str,
+    p: &Palette,
+    active: bool,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let mut item = h_flex()
+        .id(format!("nav-{}", page.title(Lang::EnUs)))
+        .cursor_pointer()
+        .items_center()
+        .gap_1()
+        .h(px(30.))
+        .px_2()
+        .rounded(px(6.))
+        .text_sm();
+    if active {
+        item = item
+            .bg(p.primary_container)
+            .text_color(p.on_primary_container);
+    } else {
+        item = item.text_color(p.on_surface_variant);
+    }
+    item.child(Icon::new(page.icon()).xsmall())
+        .child(SharedString::from(label.to_string()))
+        .on_click(cx.listener(move |this, _, _, cx| this.set_page(page, cx)))
+        .into_any_element()
+}
+
+fn project_item(
+    path: &str,
+    index: usize,
+    total: usize,
+    active: bool,
+    count: usize,
+    busy: bool,
+    lang: Lang,
+    p: &Palette,
+    cx: &mut Context<AppView>,
+) -> AnyElement {
+    let owned_path = path.to_string();
+    let menu_path = owned_path.clone();
+    let drag_path = owned_path.clone();
+    let hover_path = owned_path.clone();
+    let drop_target = owned_path.clone();
+    let drag_palette = *p;
+    let name = model::workspace_name(path);
+    let view = cx.entity().downgrade();
+    let drop_view = view.clone();
+    let mut item = v_flex()
+        .id(format!("project-{path}"))
+        .cursor_pointer()
+        .gap_1()
+        .px_2()
+        .py_2()
+        .rounded(px(6.));
+    if active {
+        item = item.bg(p.primary_container);
+    }
+    let text_color = if active {
+        p.on_primary_container
+    } else {
+        p.on_surface
+    };
+    let sub_color = if active {
+        p.on_primary_container
+    } else {
+        p.muted
+    };
+    item.child(
+        h_flex()
+            .items_center()
+            .gap_2()
+            .child(Icon::new(IconName::Folder).xsmall().text_color(p.primary))
+            .child(
+                div()
+                    .flex_1()
+                    .overflow_hidden()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(text_color)
+                    .child(name),
+            )
+            .child(badge_count(count, p)),
+    )
+    .child(
+        div()
+            .pl(px(22.))
+            .text_xs()
+            .text_color(sub_color)
+            .overflow_hidden()
+            .child(SharedString::from(path.to_string())),
+    )
+    .on_click(cx.listener(move |this, _, _, cx| this.open_workspace(owned_path.clone(), cx)))
+    .on_drag(ProjectDrag { path: drag_path }, |drag, _, _, cx| {
+        let name = model::workspace_name(&drag.path);
+        cx.new(|_| ProjectDragGhost { name: name.into() })
+    })
+    .can_drop(|value, _, _| value.downcast_ref::<ProjectDrag>().is_some())
+    .drag_over::<ProjectDrag>(move |style, drag, _, _| {
+        if drag.path == hover_path || busy {
+            style
+        } else {
+            style.bg(drag_palette.primary_container).rounded(px(6.))
+        }
+    })
+    .on_drop(move |drag: &ProjectDrag, _, cx| {
+        let source = drag.path.clone();
+        let target = drop_target.clone();
+        let _ = drop_view.update(cx, |this, cx| this.reorder_project(&source, &target, cx));
+    })
+    .context_menu(move |menu, _window, _cx| {
+        let path_for = |view: &WeakEntity<AppView>| (view.clone(), menu_path.clone());
+
+        let (reveal, reveal_path) = path_for(&view);
+        let reveal = PopupMenuItem::new(lang.pick("在访达中打开", "Open in Finder"))
+            .icon(IconName::FolderClosed)
+            .on_click(move |_, _, cx| {
+                let path = reveal_path.clone();
+                let _ = reveal.update(cx, |this, cx| this.reveal_project(path, cx));
+            });
+
+        let (copy, copy_path) = path_for(&view);
+        let copy = PopupMenuItem::new(lang.pick("复制路径", "Copy path"))
+            .icon(IconName::Copy)
+            .on_click(move |_, _, cx| {
+                let path = copy_path.clone();
+                let _ = copy.update(cx, |this, cx| this.copy_project_path(path, cx));
+            });
+
+        let (up, up_path) = path_for(&view);
+        let up = PopupMenuItem::new(lang.pick("上移", "Move up"))
+            .icon(IconName::ArrowUp)
+            .disabled(busy || index == 0)
+            .on_click(move |_, _, cx| {
+                let path = up_path.clone();
+                let _ = up.update(cx, |this, cx| this.move_project(&path, -1, cx));
+            });
+
+        let (down, down_path) = path_for(&view);
+        let down = PopupMenuItem::new(lang.pick("下移", "Move down"))
+            .icon(IconName::ArrowDown)
+            .disabled(busy || index + 1 >= total)
+            .on_click(move |_, _, cx| {
+                let path = down_path.clone();
+                let _ = down.update(cx, |this, cx| this.move_project(&path, 1, cx));
+            });
+
+        let (remove, remove_path) = path_for(&view);
+        let remove = PopupMenuItem::new(lang.pick("从列表移除", "Remove from list"))
+            .icon(IconName::Delete)
+            .disabled(busy)
+            .on_click(move |_, _, cx| {
+                let path = remove_path.clone();
+                let _ = remove.update(cx, |this, cx| this.remove_project(&path, cx));
+            });
+
+        menu.min_w(px(208.))
+            .item(reveal)
+            .item(copy)
+            .separator()
+            .item(up)
+            .item(down)
+            .separator()
+            .item(remove)
+    })
+    .into_any_element()
+}
+
+fn badge_count(count: usize, p: &Palette) -> AnyElement {
+    if count == 0 {
+        return div().into_any_element();
+    }
+    div()
+        .px_1()
+        .rounded(px(4.))
+        .bg(p.primary)
+        .text_color(p.primary_fg)
+        .text_xs()
+        .child(if count > 99 {
+            "99+".to_string()
+        } else {
+            count.to_string()
+        })
+        .into_any_element()
+}
+
+#[allow(dead_code)]
+fn counts(statuses: &[svn_core::SvnStatus]) -> (usize, usize, usize, usize) {
+    (
+        changed_count(statuses),
+        unversioned_count(statuses),
+        conflicted_count(statuses),
+        missing_count(statuses),
+    )
+}
+
+/// 外部比对工具的临时目录：按场景分子目录，顺带清理一天前的历史残留。
+fn external_diff_dir(scenario: &str) -> Result<std::path::PathBuf, String> {
+    let root = std::env::temp_dir().join("GpuiSVN-external-diff");
+    if let Ok(entries) = std::fs::read_dir(&root) {
+        let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
+        for entry in entries.flatten() {
+            let expired = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .map(|modified| modified < cutoff)
+                .unwrap_or(false);
+            if expired {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+    let dir = root.join(scenario);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    Ok(dir)
+}
+
+/// 把一侧内容写入 `<dir>/<slot>/<name>`，保留原文件名让工具能命中语法高亮。
+fn write_diff_side(
+    dir: &std::path::Path,
+    slot: &str,
+    name: &str,
+    content: &str,
+) -> Result<std::path::PathBuf, String> {
+    let slot_dir = dir.join(slot);
+    std::fs::create_dir_all(&slot_dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
+    let path = slot_dir.join(name);
+    std::fs::write(&path, content).map_err(|e| format!("写入临时文件失败：{e}"))?;
+    Ok(path)
+}
+
+/// 从 SVN 目标（相对路径、`^/...` 仓库路径或 URL）取出展示用的文件名。
+fn diff_display_name(target: &str) -> String {
+    let trimmed = target.trim_end_matches('/').trim_end_matches('@');
+    let last = trimmed
+        .rsplit(['/', '\\'])
+        .next()
+        .unwrap_or(trimmed)
+        .trim_end_matches('@');
+    if last.is_empty() {
+        "file".to_string()
+    } else {
+        last.to_string()
+    }
+}
+
+/// 外部比对工具的展示名，用于提示语。
+pub(crate) fn diff_tool_display_name(preset: &str, custom: &str) -> String {
+    match preset {
+        "beyond-compare" => "Beyond Compare".into(),
+        "kdiff3" => "KDiff3".into(),
+        "meld" => "Meld".into(),
+        "winmerge" => "WinMerge".into(),
+        "p4merge" => "P4Merge".into(),
+        "custom" => {
+            let custom = custom.trim();
+            if custom.is_empty() {
+                "外部工具".into()
+            } else {
+                std::path::Path::new(custom)
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| custom.to_string())
+            }
+        }
+        _ => "外部工具".into(),
+    }
+}
+
+/// 实验性组件解析的字节上限：`DiffFile::parse` 在主线程整段建索引，超过该
+/// 规模直接回退旧虚拟列表（debug 构建实测 32MB 约 1.8s，会卡住界面）。
+const EXPERIMENTAL_DIFF_PARSE_MAX_BYTES: usize = 16 * 1024 * 1024;
+
+/// `svn diff` 在内容 hunk 之后附带 `Property changes on:` 段，其中的缩进
+/// 文本（如 `   + 值`）会被 diff 解析器判为 hunk 外内容行；解析前裁掉该段，
+/// 只保留纯内容补丁。属性变更在旧虚拟列表路径仍完整可见。
+fn strip_svn_property_sections(patch: &str) -> std::borrow::Cow<'_, str> {
+    if !patch.contains("Property changes on:") {
+        return std::borrow::Cow::Borrowed(patch);
+    }
+    let mut out = String::with_capacity(patch.len());
+    let mut skipping = false;
+    for line in patch.split_inclusive('\n') {
+        if line.starts_with("Property changes on:") {
+            skipping = true;
+            continue;
+        }
+        if skipping && line.starts_with("Index: ") {
+            skipping = false;
+        }
+        if !skipping {
+            out.push_str(line);
+        }
+    }
+    std::borrow::Cow::Owned(out)
+}

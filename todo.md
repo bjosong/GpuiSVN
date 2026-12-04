@@ -52,8 +52,6 @@ Status: migrated to a stable component implementation; visual acceptance remains
 - Do not draw a calendar inside the filter bar; prefer standard `daterange` or an independently reusable component and verify popup placement.
 - Search/remove remaining `date-filter`, `date-picker`, and `log-date-picker` rules when changing controls.
 
-Related: `src/views/LogView.vue`, `src/style.css`.
-
 ## Pending clarification Issue 6 long paths in Diff
 
 Status: Issue 6 is closed and v0.6.1 added layout constraints; original triggers/overflowing elements still need confirmation.
@@ -71,7 +69,7 @@ Status: Issue 6 is closed and v0.6.1 added layout constraints; original triggers
 - Confirm filenames stay inside the sidebar with ellipses, header paths do not obscure revision/statistics, and full paths remain available on hover.
 - If reproduced in v0.6.1, capture actual widths/computed styles before determining a fix.
 
-Related: `src/views/DiffView.vue`, `src/views/LogView.vue`; [Issue 6](https://github.com/wustites/OrcaSVN/issues/6).
+Related: [Issue 6](https://github.com/wustites/OrcaSVN/issues/6).
 
 ## P2 Commit-tree virtualization and lazy expansion
 
@@ -83,22 +81,20 @@ Status: deferred at user request; this round covered Workspace/Diff virtual scro
 - Optimize selection/partial-selection counts to avoid repeated full-descendant traversal during rendering.
 - Check large-directory selection, hidden-match totals, state after refresh, and full-scope deletion/replacement constraints.
 
-Related: `src/views/CommitView.vue`, `src/utils/changeTree.ts`.
-
 ## P2 CLI entry point and update checks
 
 Status: implemented; real installer acceptance remains pending on every platform.
 
 ### Implemented
 
-- Support `stonesvn` and `stonesvn <path>`. The first existing directory argument not starting with `-` opens as the workspace; otherwise use the last workspace (`launch_workspace_path`).
-- Windows NSIS `installerHooks` (`src-tauri/installer/hooks.nsh`) adds/removes the installation directory in user PATH. Case-insensitivity lets `stonesvn` invoke `StoneSVN.exe`.
-- Linux deb/rpm create `/usr/bin/stonesvn -> /usr/bin/StoneSVN`; remove it on uninstall, not upgrade.
-- Startup asynchronously checks GitHub `releases/latest` with a ten-second timeout and stable `x.y.z` comparison. A newer version adds status-bar/Settings notices linking to Releases. Failures are silent; Settings provides Check for Updates. Version still comes from `package.json`.
-- Downloads open the release page; Tauri updater integration would require signing keys/artifact changes.
+- Support `gpuisvn` and `gpuisvn <path>`. The first existing directory argument not starting with `-` opens as the workspace; otherwise use the last workspace (`launch_workspace_path`).
+- Windows ships as a portable zip without an installer, so PATH integration is not provided.
+- Linux deb/rpm create `/usr/bin/gpuisvn -> /usr/bin/GpuiSVN`; remove it on uninstall, not upgrade.
+- Startup asynchronously checks GitHub `releases/latest` with a ten-second timeout and stable `x.y.z` comparison. A newer version adds status-bar/Settings notices linking to Releases. Failures are silent; Settings provides Check for Updates. Version still comes from `gpui-app/Cargo.toml`.
+- Downloads open the release page; automatic updater integration would require signing keys/artifact changes.
 
 ### Pending acceptance and limitations
 
-- Verify `stonesvn` from a new Windows terminal after installation and no stale PATH after uninstall; similarly check Linux deb/rpm.
-- macOS `.app`/DMG has no installer script. Users can run `ln -s /Applications/StoneSVN.app/Contents/MacOS/StoneSVN /usr/local/bin/stonesvn`; consider an Install CLI action in Settings.
-- Running `stonesvn <path>` while the app is open starts a second instance. Reusing a window would require a single-instance plugin.
+- Verify `gpuisvn` from a new Windows terminal after installation and no stale PATH after uninstall; similarly check Linux deb/rpm.
+- macOS `.app`/DMG has no installer script. Users can run `ln -s /Applications/GpuiSVN.app/Contents/MacOS/GpuiSVN /usr/local/bin/gpuisvn`; consider an Install CLI action in Settings.
+- Running `gpuisvn <path>` while the app is open starts a second instance. Reusing a window would require a single-instance plugin.

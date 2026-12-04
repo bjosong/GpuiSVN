@@ -2,29 +2,43 @@
 
 English | [简体中文](CONTRIBUTING.zh-CN.md)
 
-Thank you for contributing to StoneSVN. Keep changes focused and verifiable, and keep interface semantics consistent with SVN CLI behavior.
+Thank you for contributing to GpuiSVN. Keep changes focused and verifiable, and keep interface semantics consistent with SVN CLI behavior.
 
 Coding agents must read [AGENTS.md](AGENTS.md), including the release and website completion checklist.
 
 ## Development workflow
 
 1. Create a short-lived branch from `main`.
-2. Install locked dependencies with `npm ci`.
-3. Implement the change and add tests for pure logic such as parsing and argument construction.
-4. Run `npm run check`.
+2. Build and run the native client:
+
+   ```bash
+   cargo run --manifest-path gpui-app/Cargo.toml
+   cargo run --manifest-path gpui-app/Cargo.toml -- /path/to/working-copy
+   ```
+
+3. Implement the change and add tests for pure logic such as argument construction and output parsing.
+4. Run the local checks:
+
+   ```bash
+   cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+   cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+   cargo test --manifest-path crates/svn-core/Cargo.toml
+   cargo test --manifest-path gpui-app/Cargo.toml
+   ```
+
 5. Describe user-visible behavior, risks, and validation in the pull request.
 
 Complete SVN integration tests require both `svn` and `svnadmin`; some Rust tests return early when either tool is unavailable. Native USN tests also require permission to read an NTFS volume. A passing test run alone does not establish that this path was exercised.
 
-Performance benchmarks are explicitly run ignored tests. See [workspace loading benchmarks](docs/workspace-startup-benchmark.md) for scope and rerun instructions, the [release workflow](docs/releasing.md) for stable releases, version validation, and retries, and the [prerelease workflow](docs/prerelease.md) for candidates.
+Performance measurements live in the [performance optimization record](docs/performance-optimization.md). See the [release workflow](docs/releasing.md) for releases, version validation, and retries.
 
 ## Code conventions
 
-- Use Vue 3 Composition API, TypeScript, and existing Pinia/composable patterns in the frontend.
-- Preserve the responsibility boundaries between `executor`, `operations`, and `parser` in the backend.
+- Write the desktop client in Rust (edition 2021) with `gpui-kit`, which re-exports GPUI as `gpui_kit::*` and provides styled components through `gpui_kit::component`. Put pages in `gpui-app/src/views/` and shared colors, badges, and helpers in `gpui-app/src/ui.rs`.
+- Keep SVN integration in `crates/svn-core` and free of GPUI or window types.
 - Put file-path arguments after SVN's `--` argument boundary.
-- Update every locale when adding user-visible text.
-- Do not commit `dist/`, `node_modules/`, or `src-tauri/target/`.
+- Update both interface languages in `gpui-app/src/i18n.rs` when adding user-visible text, and all five website locales when changing release notes or site copy.
+- Do not commit `gpui-app/target/` or `crates/*/target/`.
 
 ## Documentation languages
 

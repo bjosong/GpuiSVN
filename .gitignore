@@ -23,9 +23,9 @@ dist-ssr
 *.sln
 *.sw?
 
-# Tauri
-src-tauri/target
-src-tauri/dist
+# GPUI desktop app
+gpui-app/target
+crates/*/target
 
 build-output.txt
 
@@ -38,3 +38,8 @@ release-upload.json
 
 # Local preview mirror; publish from stonesvn/stonesvn.github.io instead
 /website/
+
+gpui-app/dist
+
+# local editor state
+/.zed/

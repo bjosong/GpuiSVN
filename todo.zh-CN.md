@@ -58,11 +58,6 @@
 - 后续不要在筛选栏里自绘日期弹层；优先使用标准 `daterange` 或独立可复用组件，并实际截图验收弹层位置。
 - 删除或修改日期控件时，必须搜索并处理 `date-filter`、`date-picker`、`log-date-picker` 相关残留样式。
 
-### 相关文件
-
-- `src/views/LogView.vue`
-- `src/style.css`
-
 ## 待确认问题 - Issue #6 差异页长路径显示
 
 状态：Issue #6 已关闭，v0.6.1 已加入布局约束；原始报告的触发条件和具体溢出元素仍待确认。
@@ -80,7 +75,7 @@
 - 验证长路径时文件列表文字留在侧栏内并显示省略号；顶部路径标签不遮挡相邻的版本信息或统计内容，悬停仍能看到完整路径。
 - 如果 v0.6.1 仍复现，记录相关元素的实际宽度与计算样式，再确定根因和后续修复。
 
-相关位置：`src/views/DiffView.vue`、`src/views/LogView.vue`；[Issue #6](https://github.com/wustites/OrcaSVN/issues/6)。
+相关：[Issue #6](https://github.com/wustites/OrcaSVN/issues/6)。
 
 ## P2 - 提交树虚拟化与按需展开
 
@@ -92,22 +87,20 @@
 - 优化目录选中和半选统计，避免渲染时反复遍历全部后代。
 - 验证大目录联动勾选、搜索隐藏项统计、刷新后状态保留，以及删除或替换目录完整选择约束。
 
-相关文件：src/views/CommitView.vue、src/utils/changeTree.ts。
-
 ## P2 - 命令行启动入口与更新检测机制
 
 状态：已实现，待各平台安装包实机验收。
 
 ### 已实现
 
-- 命令行：支持 `stonesvn` 与 `stonesvn <path>`；第一个非 `-` 开头且存在的目录参数会作为工作区打开，否则回退到上次工作区（`launch_workspace_path`）。
-- Windows：NSIS `installerHooks`（`src-tauri/installer/hooks.nsh`）安装时把安装目录写入用户 PATH，卸载时移除；Windows 不区分大小写，`stonesvn` 即可调用 `StoneSVN.exe`。
-- Linux：deb/rpm 安装后创建 `/usr/bin/stonesvn -> /usr/bin/StoneSVN`，卸载后清理（升级时不删除）。
-- 更新检测：启动时异步请求 GitHub `releases/latest`（10 秒超时，仅比较稳定版 `x.y.z`），有新版本时状态栏和设置页版本号旁显示提示，点击打开发布页；失败静默，设置页可手动“检查更新”。版本号来源仍为 `package.json`。
-- 获取方式采用跳转发布页，未接入 Tauri updater（需签名密钥与发布产物改造）。
+- 命令行：支持 `gpuisvn` 与 `gpuisvn <path>`；第一个非 `-` 开头且存在的目录参数会作为工作区打开，否则回退到上次工作区（`launch_workspace_path`）。
+- Windows：以便携 zip 分发，不提供安装器，因此不做 PATH 集成。
+- Linux：deb/rpm 安装后创建 `/usr/bin/gpuisvn -> /usr/bin/GpuiSVN`，卸载后清理（升级时不删除）。
+- 更新检测：启动时异步请求 GitHub `releases/latest`（10 秒超时，仅比较稳定版 `x.y.z`），有新版本时状态栏和设置页版本号旁显示提示，点击打开发布页；失败静默，设置页可手动“检查更新”。版本号来源为 `gpui-app/Cargo.toml`。
+- 获取方式采用跳转发布页，未接入自动更新（需签名密钥与发布产物改造）。
 
 ### 待验收 / 遗留
 
-- Windows 安装后新开终端执行 `stonesvn`，卸载后 PATH 不残留；Linux deb/rpm 同样验证。
-- macOS 的 `.app`/dmg 无安装脚本，需用户手动 `ln -s /Applications/StoneSVN.app/Contents/MacOS/StoneSVN /usr/local/bin/stonesvn`，可考虑在设置页提供“安装命令行工具”。
-- 程序已运行时再次执行 `stonesvn <path>` 会启动第二个实例；如需复用窗口可接入 single-instance 插件。
+- Windows 安装后新开终端执行 `gpuisvn`，卸载后 PATH 不残留；Linux deb/rpm 同样验证。
+- macOS 的 `.app`/dmg 无安装脚本，需用户手动 `ln -s /Applications/GpuiSVN.app/Contents/MacOS/GpuiSVN /usr/local/bin/gpuisvn`，可考虑在设置页提供“安装命令行工具”。
+- 程序已运行时再次执行 `gpuisvn <path>` 会启动第二个实例；如需复用窗口可接入 single-instance 插件。

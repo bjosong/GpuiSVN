@@ -1,96 +1,126 @@
-# StoneSVN
+# GpuiSVN
 
 [官方網站](https://stonesvn.github.io)
 
 [English](README.md) | [简体中文](README.cn.md) | 繁體中文 | [日本語](README.ja.md) | [한국어](README.ko.md)
 
-StoneSVN 是一款以 Tauri、Rust 和 Vue 3 打造的跨平台 SVN 桌面用戶端。它將 Git 用戶端清晰的工作副本體驗帶到 SVN，同時保留 SVN 的集中式版本控制模式。
+GpuiSVN 是一款採用 MIT 授權的開源 SVN 桌面用戶端，支援 Windows、macOS 和 Linux。圍繞「檢視變更 → 審閱差異 → 選擇提交」組織日常工作，多個工作副本可在同一視窗切換。
 
-![StoneSVN 軟體介面](docs/images/screenshots/zh-TW-workspace-light.png)
+以 Rust 與 GPUI 原生打造，呼叫本機 SVN CLI，SVN 整合邏輯位於與介面框架無關的 `crates/svn-core`，保留 SVN 的集中式版本控制模式。
 
-目前原始碼的開發介面，於 2026-10-18 擷取；專案、路徑與差異皆為虛構資料，不含真實儲存庫或個人資訊。[深色主題](docs/images/screenshots/zh-TW-workspace-dark.png)。
+[下載安裝程式](https://github.com/bjosong/GpuiSVN/releases) · [快速開始](QUICKSTART.md)
+
+![GpuiSVN 軟體介面](docs/images/screenshots/zh-TW-workspace-light.png)
+
+截圖使用虛構的專案、路徑與差異資料，不含真實儲存庫或個人資訊。[深色主題](docs/images/screenshots/zh-TW-workspace-dark.png)。
 
 目前正式版本為 **1.3.1**，更新內容見[發布說明](docs/releases/v1.3.1.md)。
 
 ## 核心功能
 
-- 透過持久專案欄切換工作副本、拖曳排序與調整欄寬，頂部工具列集中常用操作
-- 設定檔案過濾規則，支援 `*`、`?` 與 `**` 萬用字元，加入版本控制與提交時檢查範圍
-- 預覽文字差異與圖片，並提供二進位檔案與目錄的外部開啟入口
-- 透過專案樹與遞迴檔案搜尋瀏覽屬性，編輯常用 SVN 屬性與自訂文字屬性；套用後仍需提交
-- 以類似 `git status` 的分類檢視本機變更、未納入版本控制的檔案、衝突和遺失檔案
-- 簽出、更新、按檔案或目錄選擇提交、加入版本控制、還原與清理工作副本
-- 本機貯藏：按檔案或文字區塊儲存修改，並還原至原工作副本
-- 瀏覽提交時間軸與分頁檔案歷史，檢視歷史差異並切換相鄰版本
-- 支援簡體中文、繁體中文、英文、日文和韓文
-- 支援 Windows、macOS、Linux，以及淺色與深色主題
+- **原生跨平台**：同一套 Rust/GPUI 應用執行於 Windows、macOS 和 Linux，原始碼採用 MIT 授權；提供淺色／深色主題與簡體中文、英文介面。
+- **多工作副本**：側欄保留已開啟的工作副本，可隨時切換。
+- **集中檢視變更**：依變更、未納入版本控制、衝突或遺失狀態篩選，支援路徑搜尋；選取檔案即可檢視文字差異。
+- **選擇提交**：在 Commit 頁逐一勾選檔案、全選或清空，填寫提交說明後提交。
+- **簽出與更新**：依儲存庫位址與本機資料夾簽出；更新前檢查待更新版本，更新後檢視變更檔案。
+- **衝突處理**：檢視文字、屬性與樹狀衝突；文字衝突可逐塊合併、整檔取本機或儲存庫版本，或在應用程式內編輯合併結果。
+- **本機貯藏**：將修改檔案儲存為補丁，或快照未納入版本控制的檔案，之後再還原或刪除。
+- **屬性與追溯**：在專案樹中搜尋檔案，檢視版本、狀態、大小與連結目標，新增、修改或刪除 SVN 屬性；追溯頁逐行顯示版本、作者與內容。
+- **驗證提示**：在應用程式內輸入 SVN 認證，並依伺服器記住舊版 TLS 與憑證例外。
 
-Switch 與一般 Merge 仍需使用其他 SVN 用戶端或命令列。衝突項目提供工作區唯讀預覽與雙欄比較，可逐段選擇文字、編輯結果或確認屬性值；檔案的編輯／刪除樹狀衝突可選擇保留或刪除，其他樹狀衝突及無法讀取的內容須手動處理。屬性頁支援保留歷史的重新命名／移動、含影響範圍預覽的遞迴還原、將乾淨的檔案或目錄還原至指定版本，以及加入或取消一般新增並保留本機檔案。相關變更仍需另外提交；倉庫位址遷移僅適用於同一儲存庫搬遷。
+## 與 Cornerstone 的功能對照
+
+GpuiSVN 適合以工作副本審閱、選擇提交和臨時保存修改為主的日常工作。涉及分支合併或圖片差異比較時，需要搭配其他 SVN 工具。
+
+| 能力 | GpuiSVN 目前實作 | Cornerstone 4 官方說明 |
+| --- | --- | --- |
+| 平台 | Windows、macOS、Linux | macOS |
+| 工作副本與提交 | 工作區側欄、狀態篩選、按檔案選擇提交 | 工作副本瀏覽、提交時審閱差異 |
+| 文字與圖片 | 僅文字差異 | 文字與圖片差異比較 |
+| 歷史 | 提交日誌與變更路徑、逐行追溯 | Log、Timeline、逐行 Annotations |
+| 臨時保存修改 | 整檔補丁貯藏與未納管檔案快照 | Shelving、Checkpointing |
+| 分支合併 | 尚無 Merge 介面 | 多種合併策略與變更預覽 |
+
+對照依據：[Cornerstone 官方功能介紹](https://cornerstone.assembla.com/)與 [Shelving／Checkpointing 指南](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html)，核對日期為 2026-10-17。以上為公開文件與目前原始碼的功能對照，未進行兩款用戶端的效能實測。
+
+GpuiSVN 不提供圖片版本差異比較。本機貯藏是應用程式保存的補丁與未納管檔案快照，不與 SVN 原生 Shelf 互通，也不提供 Cornerstone 式的多版本 Checkpoint 管理。
+
+Switch 與一般 Merge 仍需使用其他 SVN 用戶端或命令列，再回到 GpuiSVN 重新整理。
 
 ## 安裝
 
-從 [GitHub Releases](https://github.com/firzen/StoneSVN/releases) 下載 Windows、macOS 或 Linux 安裝程式。
+從 [GitHub Releases](https://github.com/bjosong/GpuiSVN/releases) 下載最新版本。
 
-macOS 安裝包依晶片區分：Intel Mac 選擇檔名含 `x64` 的 DMG；M 系列 Mac 選擇 `aarch64`。可在「關於這台 Mac」確認晶片類型。
+| 平台 | 檔案 |
+| --- | --- |
+| macOS（Apple Silicon） | `GpuiSVN_<version>_aarch64.dmg` |
+| macOS（Intel） | `GpuiSVN_<version>_x64.dmg` |
+| Windows x64 | `GpuiSVN_<version>_x64.zip`（可攜版，解壓後執行） |
+| Linux x64 | `GpuiSVN_<version>_amd64.deb` 或 `.tar.gz` |
 
-macOS 版本採用免費的 Ad-hoc 簽署，未經 Apple 公證。將 StoneSVN 拖入「應用程式」後，首次開啟若遭阻擋，請前往「系統設定 → 隱私權與安全性 → 強制打開」，再確認開啟。公司管理的 Mac 可能需要 IT 核准。詳見 [macOS 建置與散佈說明（簡體中文）](docs/macos-distribution.zh-CN.md)。
+macOS 版本未簽署。將 GpuiSVN 拖入「應用程式」後，首次開啟若遭阻擋，請前往「系統設定 → 隱私權與安全性 → 強制打開」並確認。公司管理的 Mac 可能需要 IT 核准。
 
-正式安裝程式內建 SVN。設定自訂路徑時會使用該路徑。留空時優先使用內建 SVN，啟動失敗後改用系統 SVN。「設定」顯示目前的來源、路徑與版本。
+GpuiSVN 不內建 SVN，請先安裝 SVN CLI，例如 macOS 的 `brew install subversion`、Debian/Ubuntu 的 `apt install subversion`，或 Windows 的 SlikSVN。Linux 套件相依於發行版提供的 `subversion`。在 Settings → SVN executable 可檢視偵測到的路徑，或指定自訂程式。
 
 ## 快速開始
 
-1. 開啟 StoneSVN，從專案欄底部選擇「新增本機副本」開啟既有工作副本，或選擇「新增遠端副本」簽出儲存庫。
-2. 在工作區依變更、未納入版本控制、衝突或遺失狀態篩選檔案。
-3. 選擇檔案檢視 Diff，確認後前往 Commit 頁面提交變更。
-4. 提交前先執行 Update，並優先解決所有衝突。
+1. 開啟 GpuiSVN，新增本機副本開啟既有工作副本，或簽出遠端副本。
+2. 在工作區依變更、未納入版本控制、衝突或遺失狀態篩選檔案，或以搜尋框定位路徑。
+3. 選取檔案檢視差異，再到 Commit 頁勾選檔案並提交。
+4. 提交前先檢查待更新版本並執行 Update，優先解決衝突。
 
-更完整的操作說明請參閱 [QUICKSTART.md](QUICKSTART.md)。
+更多操作說明請參閱 [QUICKSTART.md](QUICKSTART.md)。
 
-## 屬性、匯出與檔案歷史
+## 屬性與追溯
 
-屬性頁支援專案樹、遞迴搜尋與 SVN 屬性編輯。可將受控檔案或目錄匯出至尚不存在的新目錄，保留本機修改且不含 `.svn` 中繼資料。也可安排刪除，或將沒有本機修改的受控檔案還原至指定版本；檢查後需另行提交。檔案歷史以分頁顯示，雙擊記錄可檢視差異。
+Properties 頁提供專案檔案樹與遞迴搜尋。選取檔案或目錄後可檢視版本、狀態、大小與連結目標，並新增、修改或刪除 SVN 屬性。屬性修改保存在本機，需另行提交。
 
-![使用虛構資料的屬性頁](docs/images/screenshots/zh-TW-properties.png)
+Blame 頁輸入工作副本內的相對路徑（例如 `src/main.rs`），依行顯示版本、作者與內容。
 
-[深色主題](docs/images/screenshots/zh-TW-properties-dark.png)。
+![GpuiSVN 屬性頁](docs/images/screenshots/zh-TW-properties.png)
+
+同一組虛構資料的屬性頁。[深色主題](docs/images/screenshots/zh-TW-properties-dark.png)。
 
 ## 本機開發
 
 需求：
 
-- Node.js 18 或更新版本
 - 最新穩定版 Rust 工具鏈
 - SVN CLI 1.10 或更新版本
-- 目前平台所需的 Tauri 2 建置相依套件
+- Linux 需安裝 `.github/workflows/ci.yml` 列出的 X11／Wayland、Vulkan 與字型開發套件
 
 ```bash
-npm ci
-npm run tauri dev
+cargo run --manifest-path gpui-app/Cargo.toml
+cargo build --release --manifest-path gpui-app/Cargo.toml
 ```
 
 提交變更前請執行：
 
 ```bash
-npm run check
+cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+cargo test --manifest-path crates/svn-core/Cargo.toml
+cargo test --manifest-path gpui-app/Cargo.toml
 ```
+
+整合測試需要 `svn` 與 `svnadmin` 可用，才會實際執行 SVN 操作。
+
+建置與封裝桌面應用使用 cargo 與 `scripts/` 下的腳本，無需 Node.js 工具鏈。
 
 環境設定與疑難排解請參閱 [SETUP.md](SETUP.md)，貢獻規範請參閱 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 ## 專案結構
 
 ```text
-src/                    Vue 3 前端
-  api/                  Tauri 命令呼叫封裝
-  composables/          可重複使用的工作區邏輯
-  i18n/                 多語系資源
-  stores/               Pinia 狀態
-  views/                應用程式頁面
-src-tauri/src/
-  main.rs               Tauri 命令邊界
-  svn/executor.rs       SVN 程序執行與逾時處理
-  svn/operations.rs     SVN 參數建構
-  svn/parser.rs         XML／文字結果解析
-.github/workflows/      發佈流程
+gpui-app/src/           原生 GPUI 用戶端（發布版本）
+  app.rs                應用程式狀態、操作與版面
+  views/                工作區、提交、日誌、屬性、貯藏、追溯、設定、
+                        簽出與更新頁面
+crates/svn-core/
+  src/svn/              與介面框架無關的 SVN CLI 核心：程序執行、
+                        參數建構、結果解析、狀態、屬性與衝突
+scripts/                封裝腳本（macOS DMG、Linux deb/tar.gz、Windows zip）
+.github/workflows/      Rust CI 與發布流程
 ```
 
 ## 設計原則

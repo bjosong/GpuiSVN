@@ -2,29 +2,43 @@
 
 [English](CONTRIBUTING.md) | 简体中文
 
-感谢参与 StoneSVN。请保持改动聚焦、可验证，并确保界面语义与 SVN CLI 行为一致。
+感谢参与 GpuiSVN。请保持改动聚焦、可验证，并确保界面语义与 SVN CLI 行为一致。
 
 Codex 等代码代理应先阅读 [AGENTS.md](AGENTS.md)，其中记录了发版入口、门禁和官网同步验收要求。
 
 ## 开发流程
 
 1. 从 `main` 创建短生命周期分支。
-2. 使用 `npm ci` 安装锁定版本的依赖。
-3. 实现改动，并为解析、参数构造等纯逻辑补充测试。
-4. 运行 `npm run check`。
+2. 构建并运行原生客户端：
+
+   ```bash
+   cargo run --manifest-path gpui-app/Cargo.toml
+   cargo run --manifest-path gpui-app/Cargo.toml -- /path/to/working-copy
+   ```
+
+3. 实现改动，并为参数构造、输出解析等纯逻辑补充测试。
+4. 运行本地检查：
+
+   ```bash
+   cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+   cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+   cargo test --manifest-path crates/svn-core/Cargo.toml
+   cargo test --manifest-path gpui-app/Cargo.toml
+   ```
+
 5. 在 Pull Request 中说明用户可见行为、风险和验证方式。
 
 完整 SVN 集成测试需要同时提供 `svn` 和 `svnadmin`；缺少工具时部分 Rust 用例会提前返回。原生 USN 测试还依赖 NTFS 卷读取权限，不能只凭测试显示通过就认定该路径已验证。
 
-性能基准为显式运行的 ignored 测试，测量范围和重跑方法见 [工作区加载基准](docs/workspace-startup-benchmark.zh-CN.md)。正式版发布步骤、版本校验及失败重跑见 [发布流程](docs/releasing.zh-CN.md)，候选版本见 [预发布流程](docs/prerelease.zh-CN.md)。
+性能测量记录见 [性能优化记录](docs/performance-optimization.zh-CN.md)。发布步骤、版本校验及失败重跑见 [发布流程](docs/releasing.zh-CN.md)。
 
 ## 代码约定
 
-- 前端使用 Vue 3 Composition API、TypeScript 和现有 Pinia/composable 模式。
-- 后端保持 `executor`、`operations`、`parser` 的职责边界。
+- 桌面客户端使用 Rust（2021 edition）与 `gpui-kit`；它以 `gpui_kit::*` 重导出 GPUI，并通过 `gpui_kit::component` 提供样式化组件。页面放在 `gpui-app/src/views/`，共享配色、徽标和辅助函数放在 `gpui-app/src/ui.rs`。
+- SVN 集成保留在 `crates/svn-core`，不得引入 GPUI 或窗口类型。
 - 文件路径参数必须放在 SVN 的 `--` 参数边界之后。
-- 新增用户可见文本时同步更新全部语言资源。
-- 不提交 `dist/`、`node_modules/` 或 `src-tauri/target/`。
+- 新增用户可见文本时同步更新 `gpui-app/src/i18n.rs` 中的中英文；修改发布说明或官网文案时同步全部五种官网语言。
+- 不提交 `gpui-app/target/` 或 `crates/*/target/`。
 
 ## 文档语言
 

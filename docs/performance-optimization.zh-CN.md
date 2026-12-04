@@ -1,4 +1,4 @@
-# OrcaSVN 性能优化记录
+# GpuiSVN 性能优化记录
 
 [English](performance-optimization.md) | 简体中文
 
@@ -44,9 +44,44 @@ Worker 保存最多 10,000 条路径的匹配结果，并在规则内容变化�
 
 提交树虚拟化、默认折叠和勾选统计优化按用户要求暂缓，已记录到 todo.md。
 
+## GPUI 客户端：Diff 渲染与字符编码
+
+原生 GPUI 客户端（`gpui-app`）的工作区 Diff 与日志 Diff 共用 `views::workspace::virtual_diff_list`：使用 gpui `uniform_list` 只渲染可见行，滚动位置由 `UniformListScrollHandle` 记录，切换文件或变更时重置到顶部。每行固定高 20px，行内容按 `DiffDisplay::line_offsets` 中的字节偏移直接定位，不再复制整段 Diff，也不会一次性创建数千个行元素。行高固定是 `uniform_list` 只测量首行的前提。
+
+超长行（压缩 JS、单行 JSON 等）在塑形前截断到 4000 字符并追加省略号；整行仍保持不换行并裁剪到一行高度，避免单行文本拖慢布局。
+
+列表本身必须限制在视口高度内，否则滚轮和滚动条都会失效。gpui 的 `div()` 默认 `display: block`；若 `uniform_list` 保持默认的 `Infer` 尺寸策略，它会把内容总高（例如 150,007 行 × 20px ≈ 3,000,140px）当作自身高度，于是可见区域等于内容高度，`max_offset().y` 为 0，没有可滚区间。共享函数 `scrollable_uniform_list` 用 `flex_1() + min_h(0.0) + overflow_hidden()` 约束外层，并对列表使用 `flex_grow_1().size_full().with_sizing_behavior(ListSizingBehavior::Auto)`，把滚动交给 `UniformListScrollHandle`。`diff_scroll_tests` 用 15 万行列表断言 `max_offset.y > 0` 且滚轮后偏移为负，可捕获回退到 `Infer` 的回归。
+
+字符编码由 `crates/svn-core/src/text_encoding.rs` 统一处理 SVN 进程输出：
+
+- 整段是合法 UTF-8 时原样返回；带 BOM 时按 BOM 解码。
+- 否则用 chardetng 猜测编码；猜成 UTF-8 或单字节编码（短中文样本常被误判为西里尔单字节）且字节符合 GBK 双字节模式时改用 GB18030，西文 Latin-1 等高位字节孤立的文本仍保留检测结果。
+- 逐行回退：合法 UTF-8 行保持原样，非法行用检测到的编码解码。这样「UTF-8 头部 + GBK 内容」的混合流不会互相破坏。
+- 支持 GBK/GB18030、Big5、Shift_JIS、EUC-JP、EUC-KR、ISO-2022-JP 等遗留编码。
+
+`svn add` 会为多数非 ASCII 文件写入 `svn:mime-type=application/octet-stream`，`svn diff` 因此只显示「file marked as a binary type」。`svn::diff_for_display` 在本地样本或已存储大小确认为文本且不超过 32 MiB 时改用 `svn diff --force`，真正的二进制文件仍保留占位提示。预览入口 `file_preview` 的文本判定与同一套检测逻辑保持一致。阈值按文件大小放宽而不按 diff 输出收紧，是因为大文件常常只有很小的改动，虚拟列表足以渲染。
+
+展示路径上的差异输出从不整段进内存。`svn::diff_for_display` 通过 `executor::execute_svn_stream` 运行 `svn diff`，把 stdout 流入 `text_encoding::StreamDecoder`：按到达的顺序逐块解码整行并同步记录行偏移，原始字节不会以单个 `Vec` 缓冲。流在四种情况下提前中止——某行命中二进制标记、某行含替换字符或控制字符（`--force` 读到的真二进制）、已解码字符超过 128 MiB 预算、或超过 60 秒截止时间——中止时会杀死子进程，后续输出不再产生。结果返回 `DiffDisplay`，携带 `diff`、`line_offsets`、`truncated` 与修订号，UI 线程只负责渲染。超出预算或截止时间时，面板显示单行占位（「差异内容超过 128 MB，已停止加载。」/「差异计算超过 60 秒，已停止加载。」），而不是尝试展示一份没人能滑动的文档。
+
+一分钟是硬上限，因为真正的瓶颈是 `svn diff` 本身，且耗时随「改动行数」超线性增长，与文件大小关系不大。在本地仓库实测（每隔 10 行改 1 行、散布全文）：10 万行 / 6.3 MB 源文件产出 5.4 MB 差异用 10 秒，20 万行 / 12.6 MB 用 44 秒，40 万行 / 25 MB 两分钟内没有任何输出。小文件几乎瞬时（2000 行全量改写 0.01 秒），而中等大小文件中的单个大块改动也比同数量的散布改动便宜得多。
+
+等待结果不再不可打断。两条展示路径都通过 `svn_bridge::spawn` 在 SVN 运行时上启动任务并保存 `tokio::task::AbortHandle`：切换文件、切换日志变更或点面板上的「取消」会 `abort()` 该任务，drop 掉 future 后 `kill_on_drop` 会立刻杀死 `svn` 子进程，不必等满 60 秒。同时 `AppView` 为每次请求记录代次（`diff_request` 文件名 / `log_diff_request` 修订号加路径），回调写入前先比对代次，晚到的旧结果（包括被中止的）一律丢弃，所以快速连点多个文件时不会出现旧文件差异覆盖新文件。
+
+冲突检查 `svn::conflict_details` 用同一套编码检测解码冲突工件，GBK 冲突文件不再报解析错误；`apply_conflict` 写回合并结果时按工作文件的原编码编码（GBK 文件保持 GBK，UTF-8 文件保持 UTF-8），不会把遗留编码文件静默改成 UTF-8。
+
+GPUI 侧验证：
+
+```sh
+cargo build --manifest-path gpui-app/Cargo.toml
+cargo test --manifest-path crates/svn-core/Cargo.toml
+cargo test --manifest-path gpui-app/Cargo.toml
+```
+
+`text_encoding` 覆盖合法 UTF-8、GBK 混合流、西文遗留编码、二进制样本与解码后二进制判定、跨块流式解码（含提前中止与超限丢弃），以及按原编码写回；`diff_document` 覆盖 CRLF、空行与尾换行的行偏移，并与流式解码器共用辅助函数，保证整段与流式两条路径的行偏移一致。`svn-core` 集成测试用真实仓库验证 GBK Diff 解码、二进制标记的 UTF-8/GBK 文件在工作副本和修订版本两条路径上的强制文本预览（含超过 4 MiB 的 GBK 大文件），以及 GBK 冲突的解析与保持原编码的解决；`svn_bridge` 的单元测试验证 `spawn` 出来的任务被中止后 `JoinHandle` 立即以 cancelled 结束。
+
 ## 验证
 
-运行 `npm run check` 验证前端构建、单元测试、Rust 格式和测试。
+运行 `cargo fmt --check` 与 `cargo test`（`crates/svn-core` 和 `gpui-app`）。
 
 回归测试覆盖分页游标、前后翻页、筛选分页、空页和边界页、过期响应、忽略规则顺序及缓存、刷新请求共享、失败重试、工作区切换、变更后的新扫描，以及大输出读取和超时子进程终止。虚拟滚动测试覆盖大列表的渲染范围、数据收缩和窗口缩放；Diff 测试覆盖全文统计、可见行提取、CRLF、空行、宽字符和查找循环。
 
@@ -95,10 +130,10 @@ Windows 在本地 NTFS 卷且当前权限可读取 USN 日志时，优先使用�
 
 定向核对后仅更新候选文件的元数据及相关父目录清单，不遍历其余文件。无工作区变化但卷游标前进时，也在后台保存检查点，避免下次重开重复读取旧的无关记录。写盘前再次读取后续日志；期间存在相关变化就放弃写入，保留查询前游标供下轮核对。日志不可用时完整扫描的快照仍采用前后清单一致性检查。
 
-Linux 回归测试覆盖 USN V2 对齐/UTF-16 解析、损坏/未知版本、累积重命名原因、删除、外部硬链接、短名称、无关及关闭记录过滤、目录/SVN 元数据回退、范围上限、日志重建/截断及游标越界，并保持原有 SVN 集成测试通过。Windows 原生模块及测试通过 x86_64-pc-windows-gnu 交叉编译检查；当前 Linux 环境无法执行 Windows NTFS 运行测试，未验证真实 Windows 权限、命中率或耗时。另提供原生 Windows NTFS 测试，环境不支持时报告跳过；设置 `ORCASVN_REQUIRE_USN_TEST=1` 可要求此测试必须运行成功。
+Linux 回归测试覆盖 USN V2 对齐/UTF-16 解析、损坏/未知版本、累积重命名原因、删除、外部硬链接、短名称、无关及关闭记录过滤、目录/SVN 元数据回退、范围上限、日志重建/截断及游标越界，并保持原有 SVN 集成测试通过。Windows 原生模块及测试通过 x86_64-pc-windows-gnu 交叉编译检查；当前 Linux 环境无法执行 Windows NTFS 运行测试，未验证真实 Windows 权限、命中率或耗时。另提供原生 Windows NTFS 测试，环境不支持时报告跳过；设置 `GPUISVN_REQUIRE_USN_TEST=1` 可要求此测试必须运行成功。
 
 接口依据：[USN 变更日志](https://learn.microsoft.com/en-us/windows/win32/fileio/change-journals)、[USN 读取参数](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-read_usn_journal_data_v0)、[USN V2 记录](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2)、[批量文件 ID 枚举](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info)。
 
 ## 与 v0.6.2 的正式版对照
 
-2026-10-08 在 Linux aarch64 热文件系统上，使用 Release 构建、真实的 1,000 / 10,000 文件本地工作副本比较 v0.6.2 与 c7dfd6b。在 10,000 文件场景，原生数据阶段的无变化刷新中位数由 100.7 ms 降至 20.4 ms，缓存重开由 100.7 ms 降至 29.5 ms；无应用缓存首次加载仅由 101.0 ms 降至 82.8 ms。首次加载仍需完整清单和 SVN 检查，不宣称大工作区首次打开已全面加速。完整方法、汇总数据与重跑入口见[工作区性能基准](workspace-startup-benchmark.zh-CN.md)。
+2026-10-08 在 Linux aarch64 热文件系统上，使用 Release 构建、真实的 1,000 / 10,000 文件本地工作副本比较 v0.6.2 与 c7dfd6b。在 10,000 文件场景，原生数据阶段的无变化刷新中位数由 100.7 ms 降至 20.4 ms，缓存重开由 100.7 ms 降至 29.5 ms；无应用缓存首次加载仅由 101.0 ms 降至 82.8 ms。首次加载仍需完整清单和 SVN 检查，不宣称大工作区首次打开已全面加速。完整方法、汇总数据与重跑入口见 `scripts/benchmark-workspace-comparison.py`。
