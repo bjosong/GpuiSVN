@@ -759,6 +759,16 @@ async fn collect_command_output_streamed(
 
 #[cfg(test)]
 mod tests {
+    // SVN 在 Windows 上不接受 file://C:\... 这种写法，需要先转成正斜杠并补第三个斜杠。
+    fn file_url(path: &std::path::Path) -> String {
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        if cfg!(windows) {
+            format!("file:///{normalized}")
+        } else {
+            format!("file://{normalized}")
+        }
+    }
+
     #[test]
     fn session_credentials_do_not_cross_servers_ports_or_explicit_accounts() {
         let entries = vec![super::Credentials {
@@ -1113,7 +1123,7 @@ done
             .output()
             .unwrap();
         assert!(created.status.success());
-        let url = format!("file://{}", repository.to_str().unwrap());
+        let url = file_url(&repository);
         let wc = directory.join("工作副本");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1185,7 +1195,7 @@ done
             .output()
             .unwrap();
         assert!(created.status.success());
-        let url = format!("file://{}", repository.to_str().unwrap());
+        let url = file_url(&repository);
         let wc = directory.join("gbk-wc");
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -1379,7 +1389,7 @@ done
                     .status()
                     .unwrap()
                     .success());
-                let url = format!("file://{}", repository.display());
+                let url = file_url(&repository);
                 execute_svn(
                     &["checkout", "--", &url, working_copy.to_str().unwrap()],
                     None,
