@@ -24,7 +24,7 @@ jobs:
         os:
           - ubuntu-22.04
           - windows-latest
-          - macos-14
+          - macos-15
     runs-on: ${{ matrix.os }}
 
     steps:
