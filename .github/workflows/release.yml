@@ -68,24 +68,20 @@ jobs:
         include:
           - os: macos-14
             artifact: macos-arm64
-            shell: bash
             command: bash scripts/package-gpui-macos.sh
             files: gpui-app/dist/*.dmg
           - os: macos-15-intel
             artifact: macos-x64
-            shell: bash
             command: bash scripts/package-gpui-macos.sh
             files: gpui-app/dist/*.dmg
           - os: ubuntu-22.04
             artifact: linux-x64
-            shell: bash
             command: bash scripts/package-gpui-linux.sh
             files: |
               gpui-app/dist/*.deb
               gpui-app/dist/*.tar.gz
           - os: windows-2022
             artifact: windows-x64
-            shell: pwsh
             command: ./scripts/package-gpui-windows.ps1
             files: gpui-app/dist/*.zip
     runs-on: ${{ matrix.os }}
@@ -106,7 +102,6 @@ jobs:
             libxkbcommon-dev libwayland-dev libx11-xcb-dev \
             libvulkan-dev libfontconfig1-dev libfreetype-dev
       - name: Package
-        shell: ${{ matrix.shell }}
         run: ${{ matrix.command }}
       - uses: actions/upload-artifact@v4
         with:
