@@ -4,61 +4,68 @@ English | [简体中文](SETUP.zh-CN.md)
 
 ## Prerequisites
 
-Install and verify Node.js, Rust, and the SVN CLI:
+- Latest stable Rust toolchain with `cargo` and `rustfmt`
+- SVN CLI 1.10 or later; `svnadmin` is required for the integration tests
+- Linux: X11/Wayland, Vulkan, and font development packages, as listed in the `Install Linux dependencies` step of `.github/workflows/ci.yml`
+- Windows: Visual Studio C++ Build Tools with the MSVC toolchain
+- macOS: Xcode Command Line Tools
 
 ```bash
-node --version
-npm --version
 rustc --version
 cargo --version
 svn --version --quiet
+svnadmin --version --quiet
 ```
 
-Windows also requires Visual Studio C++ Build Tools and WebView2. See [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for Linux and macOS system dependencies.
-
-## Start the application
+## Run the application
 
 ```bash
-npm ci
-npm run tauri dev
+cargo run --manifest-path gpui-app/Cargo.toml
 ```
 
-For frontend-only debugging, run `npm run dev`. SVN operations require the Tauri backend.
+To open a working copy immediately, pass its path after `--`:
+
+```bash
+cargo run --manifest-path gpui-app/Cargo.toml -- /path/to/working-copy
+```
 
 ## Validate changes
 
 ```bash
-npm run check
+cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+cargo test --manifest-path crates/svn-core/Cargo.toml
+cargo test --manifest-path gpui-app/Cargo.toml
 ```
 
-This checks frontend types and builds, runs frontend unit tests, checks Rust formatting, and runs Rust tests.
+Both `svn` and `svnadmin` must be available so the integration tests exercise SVN. CI runs the same checks on Linux, macOS, and Windows.
 
-## Release build
+## Package a build
 
 ```bash
-npm run tauri build
+bash scripts/package-gpui-macos.sh      # gpui-app/dist/*.dmg
+bash scripts/package-gpui-linux.sh      # gpui-app/dist/*.deb and *.tar.gz
+pwsh scripts/package-gpui-windows.ps1   # gpui-app/dist/*.zip and *-setup.exe (needs Inno Setup 6)
 ```
 
-Installers and binaries are written under `src-tauri/target/release/`. See the [stable release workflow](docs/releasing.md) for version preparation, validation, packaging, and publication. Prerelease tags such as `v0.6.3-rc.1` use a separate workflow described in [prereleases](docs/prerelease.md).
+The [release workflow](docs/releasing.md) builds these artifacts and creates a draft GitHub release.
 
 ## Troubleshooting
 
 ### SVN cannot be found
 
-At startup, StoneSVN validates an explicitly configured path first. Otherwise, it tries the bundled SVN before checking PATH and common locations:
+GpuiSVN does not bundle SVN. At startup it validates the executable configured in Settings first. With the field blank it searches PATH and common locations:
 
 - Windows: standard SlikSVN, TortoiseSVN, VisualSVN, and CollabNet directories, plus Chocolatey, Scoop, and user installation directories.
 - macOS: Homebrew (`/opt/homebrew/bin/svn`, `/usr/local/bin/svn`), MacPorts (`/opt/local/bin/svn`), and system directories.
 - Linux: `/usr/bin/svn`, `/usr/local/bin/svn`, `/bin/svn`, `/snap/bin/svn`, `/opt/subversion/bin/svn`, and `~/.local/bin/svn`.
 
-If discovery fails, the Configure SVN Path dialog appears. Install the CLI, then enter its full executable path or use Browse to select `svn.exe` on Windows or `svn` on macOS/Linux. An installation directory or workspace directory is not valid. Select Validate and Continue; workspaces load only after validation, and invalid settings are not saved. You can also retry automatic discovery.
-
-The executable can also be set in Settings. A common Homebrew path on Intel Macs is `/usr/local/bin/svn`.
+If detection fails, the SVN setup overlay appears. Install the CLI, then enter the full executable path or retry detection. An installation directory or workspace directory is not valid. The same path can be set later in Settings → SVN executable.
 
 ### Windows compilation fails
 
 Use the Rust MSVC toolchain and install Visual Studio's Desktop development with C++ workload.
 
-### Port 1420 is in use
+### No window appears on Linux
 
-The development server requires port 1420. Stop the process using it, then run `npm run tauri dev` again.
+Install the X11/Wayland, Vulkan, and font packages listed in Prerequisites. The window cannot start without them.

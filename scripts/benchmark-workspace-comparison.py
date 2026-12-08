@@ -69,7 +69,7 @@ async fn get_status(path:&str,directory:Option<std::path::PathBuf>)->Vec<SvnStat
 fn main() {
  let path=std::env::args().nth(1).unwrap();
  let rt=tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
- let cache=std::env::temp_dir().join(format!("orcasvn-compare-cache-{}",std::process::id()));
+ let cache=std::env::temp_dir().join(format!("gpuisvn-compare-cache-{}",std::process::id()));
  rt.block_on(async {
   let expected=svn::status(&path).await.unwrap();
   for mode in ["cold","memory","reopen","status-only"] {
@@ -110,7 +110,7 @@ pub(super) async fn benchmark_forget(path: &str) {
 }
 """
 MANIFEST = """[package]
-name = "orcasvn-workspace-comparison"
+name = "gpuisvn-workspace-comparison"
 version = "0.0.0"
 edition = "2021"
 [dependencies]
@@ -147,14 +147,18 @@ def main():
     revisions = {name: run(['git', 'rev-parse', ref], cwd=repo)
                  for name, ref in [('stable', options.baseline), ('current', options.candidate)]}
     measurements = []
-    with tempfile.TemporaryDirectory(prefix='orcasvn-workspace-comparison-') as temporary:
+    with tempfile.TemporaryDirectory(prefix='gpuisvn-workspace-comparison-') as temporary:
         root = Path(temporary)
         root.joinpath('Cargo.toml').write_text(MANIFEST)
         root.joinpath('Cargo.lock').write_text(repo.joinpath('docs/benchmarks/workspace-comparison.Cargo.lock').read_text())
         for variant, revision in revisions.items():
             source = root / variant / 'svn'
             source.mkdir(parents=True)
-            files = run(['git', 'ls-tree', '--name-only', revision, 'src-tauri/src/svn/'], cwd=repo)
+            # The SVN core moved out of the desktop crate; support both layouts so
+            # historical and current revisions can be benchmarked.
+            files = run(['git', 'ls-tree', '--name-only', revision, 'crates/svn-core/src/svn/'], cwd=repo)
+            if not files:
+                files = run(['git', 'ls-tree', '--name-only', revision, 'src-tauri/src/svn/'], cwd=repo)
             for filename in files.splitlines():
                 source.joinpath(Path(filename).name).write_text(run(['git', 'show', f'{revision}:{filename}'], cwd=repo) + '\n')
             if variant == 'current':

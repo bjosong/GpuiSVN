@@ -1,131 +1,116 @@
-# StoneSVN
+# GpuiSVN
 
-[Official website](https://stonesvn.github.io)
+English | [简体中文](README.cn.md)
 
-English | [简体中文](README.cn.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md)
+GpuiSVN is an open-source SVN desktop client for Windows, macOS, and Linux, released under the MIT license. It organizes daily work around reviewing changes, inspecting diffs, and choosing what to commit, with several working copies in one window.
 
-StoneSVN is an open-source SVN desktop client for Windows, macOS, and Linux, released under the MIT license. It organizes daily work around reviewing changes, inspecting diffs, and choosing what to commit, with multiple working copies, directory-based commit selection, and local stashes of selected text hunks in one workspace.
+It is written natively in Rust with GPUI, calls the local SVN CLI, and keeps the SVN integration in the framework-independent `crates/svn-core` crate. It preserves SVN's centralized version-control model.
 
-Built with Tauri, Rust, and Vue 3, it uses the local SVN CLI and preserves SVN's centralized version-control model.
+[Download installers](https://github.com/bjosong/GpuiSVN/releases) · [Quick start](QUICKSTART.md) · [User guide](docs/user-guide.md) · [Compare with Cornerstone](#comparison-with-cornerstone)
 
-[Download installers](https://github.com/firzen/StoneSVN/releases) · [Quick start](QUICKSTART.md) · [User guide](docs/user-guide.md) · [Compare with Cornerstone](#comparison-with-cornerstone)
+![GpuiSVN application interface](docs/images/screenshots/en-workspace-light.png)
 
-![StoneSVN application interface](docs/images/screenshots/en-workspace-light.png)
+Screenshots use fictional projects, paths, and diffs; no real repository or personal data is shown. [Dark theme](docs/images/screenshots/en-workspace-dark.png).
 
-Development UI from the current source, captured on 2026-10-18 with fictional projects, paths, and diffs. No real repository or personal data is shown. [Dark theme](docs/images/screenshots/en-workspace-dark.png).
-
-Current stable version: **1.3.1**. See the [release notes](docs/releases/v1.3.1.md), [release workflow](docs/releasing.md), and [performance comparison with v0.6.2](docs/workspace-startup-benchmark.md).
+Current stable version: **1.6.0**. See the [release notes](docs/releases/v1.6.0.md) and [release workflow](docs/releasing.md).
 
 ## Highlights
 
-- **Cross-platform and open source:** One workspace across Windows, macOS, and Linux, with MIT-licensed source, light and dark themes, and Simplified Chinese, Traditional Chinese, English, Japanese, and Korean translations.
-- **Multiple working copies:** Switch projects from a persistent, reorderable, resizable sidebar. Commit drafts, selections, and filters are retained per project during the current session.
-- **Explicit commit scope:** Select files or directories independently, include descendants, or use Shift to select a range. Selected items hidden by search remain counted; returning from a diff preserves the selection and commit message.
-- **Stash selected text hunks:** Save whole files or selected text changes locally and restore them to the original working copy. Keep the stash after applying, or remove it after a successful restore. Text patches can be copied or exported.
-- **Review changes and history:** Group changed, unversioned, conflicted, and missing files; preview text diffs and images; browse the commit timeline, paginated file history, historical diffs, and adjacent revisions.
-- **Properties and file actions:** Find files through a project tree and recursive search, edit common SVN and custom text properties, export working-copy content without `.svn`, or restore a clean versioned file to a specified revision. Property edits and restored content require a separate commit.
-- **Global ignore rules:** Configure file filtering in Settings and enable it for all working copies. Use `*`, `?`, and `**` wildcards to hide matching entries, with scope checks when adding and committing to help prevent accidental inclusion of temporary files.
-
-Cached workspaces display the previous list first, then validate the current state. A visible cache notice and restrictions on related changes remain until validation completes. See the [historical performance measurements and their limits](docs/workspace-startup-benchmark.md).
+- **Native and cross-platform:** One Rust/GPUI application for Windows, macOS, and Linux, with MIT-licensed source, light and dark themes, and Simplified Chinese and English interface copy.
+- **Multiple working copies:** A persistent sidebar keeps the workspaces you have opened and switches between them.
+- **Review changes:** Filter by changed, unversioned, conflicted, or missing status, search for a path, and inspect a text diff before acting on the file.
+- **Selective commits:** Tick individual files on the Commit page, select or clear everything, and commit with one message.
+- **Checkout and update:** Check out a repository by URL and local folder, inspect incoming revisions before updating, and review which files the update changed.
+- **Conflict resolution:** Review text, property, and tree conflicts. Merge text blocks one by one, take the whole local or repository version, or edit the merged result in the app.
+- **Local stashes:** Save a modified file as a patch, or snapshot unversioned files, then restore or delete the record later.
+- **Properties and blame:** Search the project tree, inspect file metadata, add or delete SVN properties, and read line-by-line blame with revision and author.
+- **Authentication:** Enter SVN credentials in the app and remember legacy TLS and certificate exceptions per server.
 
 ## Comparison with Cornerstone
 
-StoneSVN focuses on working-copy review, selective commits, and saving unfinished changes across operating systems. Branch merging and line-by-line author annotations require other SVN tools.
+GpuiSVN focuses on working-copy review, selective commits, and keeping unfinished changes. Branch merging and image comparison require other SVN tools.
 
-| Capability | StoneSVN today | Cornerstone 4 official description |
+| Capability | GpuiSVN today | Cornerstone 4 official description |
 | --- | --- | --- |
 | Platforms | Windows, macOS, Linux | macOS |
-| Working copies and commits | Project sidebar, status groups, file/directory selection | Working-copy browser, commit diff review |
-| Text and images | Text diffs, image previews | Text and image comparison |
-| History | Commit timeline, file history, revision diffs | Log, Timeline, line annotations |
-| Save unfinished changes | Local stashes by file or text hunk | Shelving, Checkpointing |
-| Branch merging | No general-purpose Merge UI yet | Multiple merge strategies and change previews |
+| Working copies and commits | Workspace sidebar, status filters, per-file selection | Working-copy browser, commit diff review |
+| Text and images | Text diffs only | Text and image comparison |
+| History | Commit log with changed paths, line blame | Log, Timeline, line annotations |
+| Save unfinished changes | Whole-file stashes and unversioned snapshots | Shelving, Checkpointing |
+| Branch merging | No Merge UI yet | Multiple merge strategies and change previews |
 
-Sources: [Cornerstone features](https://cornerstone.assembla.com/) and its [Shelving / Checkpointing guide](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html), checked on 2026-10-17. This compares official documentation with the current StoneSVN source; it is not a performance benchmark between the two clients.
+Sources: [Cornerstone features](https://cornerstone.assembla.com/) and its [Shelving / Checkpointing guide](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html), checked on 2026-10-17. This compares official documentation with the current GpuiSVN source; it is not a performance benchmark between the two clients.
 
-StoneSVN's history view does not provide line-by-line Blame, and image previews do not compare image revisions. Local stashes store patches and unversioned file content in the application; they do not interoperate with native SVN shelves or provide Cornerstone-style versioned checkpoints.
+GpuiSVN does not compare image revisions. Local stashes store patches and unversioned file content in the application; they do not interoperate with native SVN shelves or provide Cornerstone-style versioned checkpoints.
 
-Switch and general-purpose Merge still require another SVN client or the command line. Conflicts have a read-only workspace preview and a side-by-side editor for reviewing text blocks and property values. File edit/delete tree conflicts offer keep/delete choices; other tree conflicts and unreadable content require manual handling. Properties supports rename/move with history, recursive revert with an affected-file preview, restoring clean files or directories to a revision, and adding or cancelling plain additions while retaining local files. Rename, move, property edits and restored content need a separate commit. Repository relocation supports address changes within the same repository.
+Switch and general-purpose Merge still require another SVN client or the command line, then a refresh in GpuiSVN.
 
 ## Installation
 
-Download installers for Windows, macOS, and Linux from [GitHub Releases](https://github.com/firzen/StoneSVN/releases).
+Download the latest build from [GitHub Releases](https://github.com/bjosong/GpuiSVN/releases).
 
-For macOS, choose the `x64` DMG for an Intel Mac or `aarch64` for an Apple Silicon Mac. Check About This Mac if unsure.
+| Platform | Artifact |
+| --- | --- |
+| macOS (Apple Silicon) | `GpuiSVN_<version>_aarch64.dmg` |
+| macOS (Intel) | `GpuiSVN_<version>_x64.dmg` |
+| Windows x64 | `GpuiSVN_<version>_x64-setup.exe` (per-user installer) or `.zip` (portable) |
+| Linux x64 | `GpuiSVN_<version>_amd64.deb` or `.tar.gz` |
 
-macOS builds use free ad-hoc signing and are not notarized by Apple. Drag StoneSVN into Applications. If the first launch is blocked, go to System Settings → Privacy & Security → Open Anyway, then confirm Open. Managed Macs may require IT approval. See the [macOS build and distribution guide](docs/macos-distribution.md).
+macOS builds are unsigned. Drag GpuiSVN into Applications. If the first launch is blocked, go to System Settings → Privacy & Security → Open Anyway, then confirm Open. Managed Macs may require IT approval.
 
-Official installers include SVN. StoneSVN uses a custom executable when configured. With the setting blank, it tries the bundled SVN first and falls back to system SVN. Settings shows the active source, path, and version.
+The Windows installer is also unsigned, so SmartScreen warns on the first run; expand **More info** and choose **Run anyway**. It installs for the current user under `%LOCALAPPDATA%\Programs\GpuiSVN` and needs no administrator rights.
+
+GpuiSVN does not bundle SVN. Install the SVN CLI first, for example `brew install subversion`, `apt install subversion`, or SlikSVN on Windows. The Linux package depends on the distribution's `subversion` package. Settings → SVN executable shows the detected path and accepts a custom executable.
 
 ## Quick Start
 
-1. Open StoneSVN and use Add Local Copy at the bottom of the project sidebar, or Add Remote Copy to check out a repository.
-2. Filter files in the workspace by changed, unversioned, conflicted, or missing status.
-3. Select a file to inspect its diff, then review and commit your changes from the Commit page.
-4. Run Update before committing and resolve any conflicts first.
+1. Open GpuiSVN and add a local working copy, or check out a repository from a URL.
+2. Filter the workspace by changed, unversioned, conflicted, or missing status, or search for a path.
+3. Select a file to inspect its diff, then tick files on the Commit page and commit them.
+4. Check incoming revisions and run Update before committing, and resolve conflicts first.
 
 For usage instructions, see the [quick start](QUICKSTART.md) and [user guide](docs/user-guide.md).
-
-## Global Ignore Rules
-
-Enable file filtering in Settings and enter one rule per line. All working copies share these rules. For example:
-
-```text
-.gitignore
-*.log
-/_tmp1010/log*
-**/node_modules
-```
-
-Names without `/` match at any depth; paths containing `/` match from each working-copy root. `*` does not cross directories, `?` matches one character, and `**` can cross directories. Matching a directory includes all descendants. Negation with `!` is not supported.
-
-These are application-level filters; they do not change SVN's `svn:ignore` or `svn:global-ignores` properties. The default rule only matches the `.gitignore` file itself and does not read its contents. Add and commit actions also check the filter scope. Recursively adding a directory containing filtered items prompts for individual adds or a rule adjustment.
-
-## Properties and File History
-
-The Properties page provides a project tree, recursive file search, and SVN property editing. Export a versioned file or directory, including local edits and excluding `.svn` metadata, to a new destination directory. Schedule deletion or restore a clean versioned file to a specified revision, then review and commit the local changes separately. The file history view lists revisions; double-click a revision to inspect its diff.
-
-![Properties and file actions with fictional data](docs/images/screenshots/en-properties.png)
-
-[Dark theme](docs/images/screenshots/en-properties-dark.png).
 
 ## Local Development
 
 Requirements:
 
-- Node.js 18 or later
 - Latest stable Rust toolchain
 - SVN CLI 1.10 or later
-- Tauri 2 build dependencies for your platform
+- On Linux, the X11/Wayland, Vulkan, and font development packages listed in `.github/workflows/ci.yml`
 
 ```bash
-npm ci
-npm run tauri dev
+cargo run --manifest-path gpui-app/Cargo.toml
+cargo build --release --manifest-path gpui-app/Cargo.toml
 ```
 
 Before submitting changes, run:
 
 ```bash
-npm run check
+cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+cargo test --manifest-path crates/svn-core/Cargo.toml
+cargo test --manifest-path gpui-app/Cargo.toml
 ```
+
+Both `svn` and `svnadmin` must be available so the integration tests exercise SVN.
+
+Building and packaging the desktop app uses cargo and the scripts in `scripts/`; no Node.js toolchain is required.
 
 See [SETUP.md](SETUP.md) for environment setup and troubleshooting, and [CONTRIBUTING.md](CONTRIBUTING.md) for contribution guidelines.
 
 ## Project Structure
 
 ```text
-src/                    Vue 3 frontend
-  api/                  Tauri command wrappers
-  composables/          Reusable workspace logic
-  i18n/                 Localization resources
-  stores/               Pinia state
-  views/                Application views
-src-tauri/src/
-  main.rs               Tauri command boundary
-  svn/executor.rs       SVN process execution and timeouts
-  svn/operations.rs     SVN argument construction
-  svn/parser.rs         XML and text result parsing
-.github/workflows/      Release workflows
+gpui-app/src/           Native GPUI client (published app)
+  app.rs                Application state, actions, and layout
+  views/                Workspace, commit, log, properties, stash, blame,
+                        settings, checkout, and update pages
+crates/svn-core/
+  src/svn/              Framework-independent SVN CLI core: execution,
+                        arguments, parsing, status, properties, conflicts
+scripts/                Packaging for macOS DMG, Linux deb/tar.gz, Windows zip
+.github/workflows/      Rust CI and release workflows
 ```
 
 ## Design Principles
@@ -135,7 +120,9 @@ src-tauri/src/
 - **Safe argument boundaries:** File targets are separated from command options with `--`.
 - **Clear feedback:** Errors retain the original SVN context to make diagnosis easier.
 
-See the [visual design system](docs/visual-design-system.md) for interface colors, typography, spacing, and component sizes.
+## Acknowledgments
+
+GpuiSVN is forked at v1.3.1 from [StoneSVN](https://github.com/firzen/StoneSVN), firzen's Tauri, Rust, and Vue SVN client, and rebuilt as a native Rust/GPUI app. Release notes for the versions before this fork are maintained upstream; see the [StoneSVN releases](https://github.com/firzen/StoneSVN/releases). Thanks to the StoneSVN author and contributors for the foundation. StoneSVN in turn descends from [OrcaSVN](https://github.com/wustites/OrcaSVN), whose copyright notice is preserved in [LICENSE](LICENSE).
 
 ## License
 

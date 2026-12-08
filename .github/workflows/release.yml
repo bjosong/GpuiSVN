@@ -1,0 +1,145 @@
+name: GPUI Release
+
+# Build native GPUI artifacts and attach them to a draft GitHub release.
+# Publishing Latest (and website sync) stays a manual decision.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, for example v1.4.0"
+        required: true
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  verify:
+    name: Verify source
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/svn-core -> target
+            gpui-app -> target
+      - name: Install Linux dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config clang libssl-dev subversion libdbus-1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libvulkan-dev libfontconfig1-dev libfreetype-dev
+      - name: Verify version matches tag
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gpui-app/Cargo.toml | head -n 1)"
+          test "v$version" = "$RELEASE_TAG" || {
+            echo "gpui-app/Cargo.toml is $version but tag is $RELEASE_TAG" >&2
+            exit 1
+          }
+      - name: Formatting
+        run: |
+          cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+          cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+      - name: Tests
+        run: |
+          cargo test --manifest-path crates/svn-core/Cargo.toml
+          cargo test --manifest-path gpui-app/Cargo.toml
+
+  package:
+    name: Package ${{ matrix.artifact }}
+    needs: verify
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            artifact: macos-arm64
+            command: bash scripts/package-gpui-macos.sh
+            files: gpui-app/dist/*.dmg
+          - os: macos-15-intel
+            artifact: macos-x64
+            command: bash scripts/package-gpui-macos.sh
+            files: gpui-app/dist/*.dmg
+          - os: ubuntu-22.04
+            artifact: linux-x64
+            command: bash scripts/package-gpui-linux.sh
+            files: |
+              gpui-app/dist/*.deb
+              gpui-app/dist/*.tar.gz
+          - os: windows-2022
+            artifact: windows-x64
+            command: ./scripts/package-gpui-windows.ps1
+            files: |
+              gpui-app/dist/*.zip
+              gpui-app/dist/*-setup.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            crates/svn-core -> target
+            gpui-app -> target
+      - name: Install Linux dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            pkg-config clang libssl-dev dpkg libdbus-1-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
+            libvulkan-dev libfontconfig1-dev libfreetype-dev
+      - name: Package
+        run: ${{ matrix.command }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: gpuisvn-${{ matrix.artifact }}
+          path: ${{ matrix.files }}
+          if-no-files-found: error
+
+  draft-release:
+    name: Draft release
+    needs: package
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: gpuisvn-*
+          path: dist
+          merge-multiple: true
+      - name: Create or update draft
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          notes="docs/releases/$RELEASE_TAG.md"
+          target=()
+          if ! git rev-parse -q --verify "refs/tags/$RELEASE_TAG" >/dev/null; then
+            target=(--target "$GITHUB_SHA")
+          fi
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+          elif [ -f "$notes" ]; then
+            gh release create "$RELEASE_TAG" dist/* --draft "${target[@]}" \
+              --title "GpuiSVN $RELEASE_TAG" --notes-file "$notes"
+          else
+            gh release create "$RELEASE_TAG" dist/* --draft "${target[@]}" \
+              --title "GpuiSVN $RELEASE_TAG" --generate-notes
+          fi
+          echo "Draft release prepared. Review assets, then publish Latest manually."

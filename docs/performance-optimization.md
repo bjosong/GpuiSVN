@@ -1,4 +1,4 @@
-# OrcaSVN performance optimization record
+# GpuiSVN performance optimization record
 
 English | [简体中文](performance-optimization.zh-CN.md)
 
@@ -46,9 +46,44 @@ Search is case-sensitive and supports cyclic previous/next, Ctrl/Cmd+F, Enter/Sh
 
 Commit-tree virtualization, default collapse, and selection-count optimization were deferred at user request; see [TODO](../todo.md).
 
+## Native GPUI client: diff rendering and text encoding
+
+The native GPUI client (`gpui-app`) renders workspace and log diffs through `views::workspace::virtual_diff_list`. A gpui `uniform_list` mounts only visible rows, scroll position lives in a `UniformListScrollHandle`, and it resets to the top when the selection changes. Rows have a fixed 20px height and are located by the byte offsets stored in `DiffDisplay::line_offsets`, so the diff is never copied and thousands of row elements are never created at once. The fixed height is required because `uniform_list` measures only the first row.
+
+Very long lines (minified JS, single-line JSON) are truncated to 4000 characters before shaping and marked with an ellipsis. The row stays nowrap and clipped to one line so a single huge line cannot stall layout.
+
+The list must also be constrained to the viewport height, or both the wheel and the scrollbar go dead. gpui's `div()` is `display: block` by default; if `uniform_list` keeps its default `Infer` sizing behavior it adopts the total content height (e.g. 150,007 rows x 20px ~= 3,000,140px) as its own height, so the visible area equals the content height, `max_offset().y` is 0, and there is no scrollable range. The shared `scrollable_uniform_list` helper constrains the outer `div()` with `flex_1() + min_h(0.0) + overflow_hidden()` and gives the list `flex_grow_1().size_full().with_sizing_behavior(ListSizingBehavior::Auto)`, leaving scrolling to the `UniformListScrollHandle`. `diff_scroll_tests` asserts on a 150k-row list that `max_offset.y > 0` and the wheel moves the offset negative, catching any regression back to `Infer`.
+
+Encoding is handled centrally by `crates/svn-core/src/text_encoding.rs` for every SVN process output:
+
+- Valid UTF-8 is returned unchanged; a BOM decides the encoding when present.
+- Otherwise chardetng guesses; a UTF-8 guess, or a single-byte guess (short Chinese samples often look like Cyrillic) whose bytes form GBK double-byte pairs, falls back to GB18030. Western legacy text with isolated high bytes keeps its detected encoding.
+- Decoding falls back line by line: valid UTF-8 lines stay untouched and invalid ones use the detected encoding, so a stream mixing UTF-8 headers with GBK content is not corrupted either way.
+- GBK/GB18030, Big5, Shift_JIS, EUC-JP, EUC-KR, and ISO-2022-JP are all recognised.
+
+`svn add` marks most non-ASCII files as `svn:mime-type=application/octet-stream`, which makes `svn diff` print "file marked as a binary type". `svn::diff_for_display` retries such diffs with `svn diff --force` once the local sample or stored size confirms text content under 32 MiB, so real binary files keep the placeholder. `file_preview` shares the same text detection. The gate is generous on file size rather than tight on diff output because large files often have small changes that the virtual list renders fine.
+
+Diff output never enters memory whole on the display path. `svn::diff_for_display` runs `svn diff` through `executor::execute_svn_stream`, which pipes stdout into `text_encoding::StreamDecoder`: complete lines are decoded and indexed as chunks arrive, and the raw bytes are never buffered in one `Vec`. The stream stops early in four cases — a line containing the binary marker, a line with replacement or control characters (a real binary read through `--force`), the 128 MiB decoded budget, or the 60 s deadline — by killing the child process so the remaining output is never produced. The result is a `DiffDisplay` carrying `diff`, `line_offsets`, `truncated`, and the revision pair, so the UI thread only renders. When the budget or the deadline is exceeded the pane shows a one-line placeholder ("diff exceeds 128 MB" / "diff took longer than 60 s") instead of a document that no one can scroll.
+
+One minute is a hard ceiling because `svn diff` itself is the bottleneck and its cost grows superlinearly with the number of changed lines, not with file size. Measured on a local repository with 10 % of lines scattered across the file: 100k lines / 6.3 MB source produced a 5.4 MB diff in 10 s, 200k lines / 12.6 MB took 44 s, and 400k lines / 25 MB produced no output in two minutes. Tiny files are effectively instant (2,000 rewritten lines diff in 0.01 s), and a single large hunk in a moderately large file is much cheaper than the same number of scattered edits.
+
+Waiting is no longer uninterruptible. Both display paths start their work through `svn_bridge::spawn`, which keeps a `tokio::task::AbortHandle`: switching files or log changes, or pressing the pane's Cancel button, aborts the task, and dropping its future makes `kill_on_drop` kill the `svn` child immediately instead of waiting out the 60 s deadline. `AppView` also records a request generation per load (`diff_request` path / `log_diff_request` revision plus path) and checks it before writing results, so a late reply for a file the user already left — aborted or not — never overwrites the newer one.
+
+Conflict inspection (`svn::conflict_details`) decodes artifacts with the same detector, so a GBK conflict no longer fails to parse; `apply_conflict` re-encodes the merged text in the working file's original encoding (GBK stays GBK, UTF-8 stays UTF-8) instead of silently converting legacy files to UTF-8.
+
+GPUI validation:
+
+```sh
+cargo build --manifest-path gpui-app/Cargo.toml
+cargo test --manifest-path crates/svn-core/Cargo.toml
+cargo test --manifest-path gpui-app/Cargo.toml
+```
+
+`text_encoding` covers valid UTF-8, GBK mixed streams, Western legacy encodings, binary samples, decoded binary rejection, streamed decoding across chunk boundaries with early stop and size discard, and encoding back to the original charset; `diff_document` covers CRLF, empty lines, and trailing-newline offsets, and its helpers are shared with the streaming decoder so whole-buffer and streamed offsets agree. `svn-core` integration tests use a real repository to check GBK diff decoding, forced-text preview of binary-marked UTF-8/GBK files on both the working-copy and revision paths (including a GBK file over 4 MiB), and GBK conflict inspection plus resolution that preserves the original encoding. A `svn_bridge` unit test asserts that aborting a spawned task resolves its `JoinHandle` with a cancelled error immediately.
+
 ## Validation
 
-Run `npm run check` for frontend build/tests and Rust formatting/tests.
+Run `cargo fmt --check` and `cargo test` for both `crates/svn-core` and `gpui-app`.
 
 Regressions cover pagination cursors, navigation/filtering, empty/boundary pages, stale replies, ignore order/cache, shared refresh, retry, switching, post-mutation scans, large output, and timeout child termination. Virtualization covers large ranges, shrinking data, and resizing. Diff tests cover complete statistics, visible extraction, CRLF, empty/wide lines, and cyclic search.
 
@@ -102,10 +137,10 @@ Fall back to full filesystem/SVN scans for directory create/delete/move, SVN met
 
 After targeted validation, update only candidate metadata/related parent manifests. If unrelated volume activity advances the cursor, persist a background checkpoint to avoid replay on reopening. Before writing, read subsequent records; relevant changes cancel persistence and retain the prequery cursor. Without journals, full snapshots retain before/after manifest consistency checks.
 
-Linux regressions cover V2 alignment/UTF-16, malformed/unknown records, accumulated rename reasons, deletions, external hard links, short names, unrelated/close filtering, directory/metadata fallback, bounds, journal recreation/truncation, and out-of-range cursors. SVN integration tests still pass. Windows modules/tests pass x86_64-pc-windows-gnu cross-compilation, but Linux cannot execute NTFS runtime tests; actual permissions, hit rates, and timings remain unverified. Native Windows NTFS tests report skipped when unsupported. Set `ORCASVN_REQUIRE_USN_TEST=1` to require success.
+Linux regressions cover V2 alignment/UTF-16, malformed/unknown records, accumulated rename reasons, deletions, external hard links, short names, unrelated/close filtering, directory/metadata fallback, bounds, journal recreation/truncation, and out-of-range cursors. SVN integration tests still pass. Windows modules/tests pass x86_64-pc-windows-gnu cross-compilation, but Linux cannot execute NTFS runtime tests; actual permissions, hit rates, and timings remain unverified. Native Windows NTFS tests report skipped when unsupported. Set `GPUISVN_REQUIRE_USN_TEST=1` to require success.
 
 References: [change journals](https://learn.microsoft.com/en-us/windows/win32/fileio/change-journals), [read parameters](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-read_usn_journal_data_v0), [V2 records](https://learn.microsoft.com/en-us/windows/win32/api/winioctl/ns-winioctl-usn_record_v2), [bulk file IDs](https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_both_dir_info).
 
 ## Comparison against stable v0.6.2
 
-On 2026-10-08, Linux aarch64 Release/warm local 1,000/10,000-file copies compared v0.6.2 and c7dfd6b. At 10,000 files, native unchanged-refresh median fell from 100.7 to 20.4ms and cached reopening from 100.7 to 29.5ms; uncached first load improved only from 101.0 to 82.8ms. First load still performs full manifest/SVN checks; this is not a claim of comprehensive first-open acceleration. See [methodology, aggregates, and rerun instructions](workspace-startup-benchmark.md).
+On 2026-10-08, Linux aarch64 Release/warm local 1,000/10,000-file copies compared v0.6.2 and c7dfd6b. At 10,000 files, native unchanged-refresh median fell from 100.7 to 20.4ms and cached reopening from 100.7 to 29.5ms; uncached first load improved only from 101.0 to 82.8ms. First load still performs full manifest/SVN checks; this is not a claim of comprehensive first-open acceleration. See `scripts/benchmark-workspace-comparison.py` for methodology and rerun instructions.

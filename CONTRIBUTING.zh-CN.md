@@ -2,36 +2,52 @@
 
 [English](CONTRIBUTING.md) | 简体中文
 
-感谢参与 StoneSVN。请保持改动聚焦、可验证，并确保界面语义与 SVN CLI 行为一致。
+感谢参与 GpuiSVN。请保持改动聚焦、可验证，并确保界面语义与 SVN CLI 行为一致。
 
-Codex 等代码代理应先阅读 [AGENTS.md](AGENTS.md)，其中记录了发版入口、门禁和官网同步验收要求。
+Codex 等代码代理应先阅读 [AGENTS.md](AGENTS.md)，其中记录了回答语言与沟通约定。
 
 ## 开发流程
 
 1. 从 `main` 创建短生命周期分支。
-2. 使用 `npm ci` 安装锁定版本的依赖。
-3. 实现改动，并为解析、参数构造等纯逻辑补充测试。
-4. 运行 `npm run check`。
+2. 构建并运行原生客户端：
+
+   ```bash
+   cargo run --manifest-path gpui-app/Cargo.toml
+   cargo run --manifest-path gpui-app/Cargo.toml -- /path/to/working-copy
+   ```
+
+3. 实现改动，并为参数构造、输出解析等纯逻辑补充测试。
+4. 运行本地检查：
+
+   ```bash
+   cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
+   cargo fmt --manifest-path gpui-app/Cargo.toml -- --check
+   cargo test --manifest-path crates/svn-core/Cargo.toml
+   cargo test --manifest-path gpui-app/Cargo.toml
+   ```
+
 5. 在 Pull Request 中说明用户可见行为、风险和验证方式。
 
 完整 SVN 集成测试需要同时提供 `svn` 和 `svnadmin`；缺少工具时部分 Rust 用例会提前返回。原生 USN 测试还依赖 NTFS 卷读取权限，不能只凭测试显示通过就认定该路径已验证。
 
-性能基准为显式运行的 ignored 测试，测量范围和重跑方法见 [工作区加载基准](docs/workspace-startup-benchmark.zh-CN.md)。正式版发布步骤、版本校验及失败重跑见 [发布流程](docs/releasing.zh-CN.md)，候选版本见 [预发布流程](docs/prerelease.zh-CN.md)。
+性能测量记录见 [性能优化记录](docs/performance-optimization.zh-CN.md)。发布步骤、版本校验及失败重跑见 [发布流程](docs/releasing.zh-CN.md)。
 
 ## 代码约定
 
-- 前端使用 Vue 3 Composition API、TypeScript 和现有 Pinia/composable 模式。
-- 后端保持 `executor`、`operations`、`parser` 的职责边界。
+- 桌面客户端使用 Rust（2021 edition）与 `gpui-kit`；它以 `gpui_kit::*` 重导出 GPUI，并通过 `gpui_kit::component` 提供样式化组件。页面放在 `gpui-app/src/views/`，共享配色、徽标和辅助函数放在 `gpui-app/src/ui.rs`。
+- SVN 集成保留在 `crates/svn-core`，不得引入 GPUI 或窗口类型。
 - 文件路径参数必须放在 SVN 的 `--` 参数边界之后。
-- 新增用户可见文本时同步更新全部语言资源。
-- 不提交 `dist/`、`node_modules/` 或 `src-tauri/target/`。
+- 新增用户可见文本时同步更新 `gpui-app/src/i18n.rs` 中的中英文；发布说明保持 `docs/releases/vX.Y.Z.md` 与 `docs/releases/vX.Y.Z.zh-CN.md` 成对维护。
+- 与界面语言相关的输入框占位符写在 `gpui-app/src/app.rs` 的 `AppView::sync_placeholders` 里，不要写在构造链上：构造时设定的占位符在切换语言后仍保留原来的语言。
+- 不提交 `gpui-app/target/` 或 `crates/*/target/`。
 
 ## 文档语言
 
 - `README.md`、`QUICKSTART.md` 和 `docs/` 下不带语言后缀的 Markdown 默认使用英文。
 - 简体中文译文保存在同目录的 `.zh-CN.md` 文件中，双方提供语言切换链接。中文文档优先链接已有中文对应版本。
-- 英文 README 为 `README.md`，简体中文版为 `README.cn.md`；其他简体中文文档继续使用 `.zh-CN.md`，`.zh-TW.md`、`.ja.md`、`.ko.md` 保留各自语言。
+- 英文 README 为 `README.md`，简体中文版为 `README.cn.md`；其他简体中文文档继续使用 `.zh-CN.md`。繁体中文、日文、韩文版本已于 2026-12-07 停用，未经维护决定不要重新引入。
 - 同步维护受影响译文及对应的章节锚点，翻译技术记录时保留历史数据和验证边界。
+- 截图统一放在 `docs/images/screenshots/`，并按文档语言配对：`en-*` 显示英文界面，`zh-CN-*` 显示简体中文界面；宽度保持 1440 px，浅色和深色一起重拍。`GPUISVN_DATA_DIR` 用于隔离截图用的配置，`GPUISVN_DEBUG` 配合 `GPUISVN_DEBUG_PAGE`、`GPUISVN_DEBUG_FILE` 可打开指定页面和文件。截图只使用虚构仓库与路径，禁止截取真实工作副本。
 
 ## 提交信息
 
