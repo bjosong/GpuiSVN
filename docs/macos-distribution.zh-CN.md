@@ -8,7 +8,7 @@
 
 1. 从项目 GitHub Releases 下载对应架构的 DMG：Intel 选择 `x64`，Apple Silicon 选择 `aarch64`。
 2. 打开 DMG，将 GpuiSVN 拖入「应用程序」。
-   DMG 安装窗口会显示中英文首次打开提示，说明「隐私与安全性 → 仍要打开」的操作路径。只有先尝试打开应用并被系统阻止后，相应按钮才可能出现。
+   窗口里另有 `Install Guide.html`，是面向未签名包的首次打开指引，可用顶部按钮在中英文之间切换，说明「隐私与安全性 → 仍要打开」的操作路径。只有先尝试打开应用并被系统阻止后，相应按钮才可能出现。
 3. 尝试打开 GpuiSVN。如果系统阻止打开，确认安装包来自可信来源后，进入「系统设置 → 隐私与安全性」，点击「仍要打开」，再确认「打开」。系统会保存该应用的例外；更新版本后可能需要再次确认。
 4. 安装本机 SVN CLI，并运行 `svn --version --quiet` 确认可用。使用 Homebrew 的用户可以运行 `brew install subversion`。GpuiSVN 会自动探测，也可以在设置中选择 SVN 可执行文件。
 
@@ -23,7 +23,9 @@ bash scripts/package-gpui-macos.sh
 bash scripts/package-gpui-macos.sh --debug   # 使用 debug 配置的二进制
 ```
 
-脚本按当前 Mac 架构构建，输出 `gpui-app/dist/GpuiSVN_<version>_<arch>.dmg` 以及解包后的 `gpui-app/dist/GpuiSVN.app`。应用包使用脚本生成的 `Info.plist` 和 `gpui-app/assets/icons/icon.icns`；DMG 没有自定义背景图。
+脚本按当前 Mac 架构构建，输出 `gpui-app/dist/GpuiSVN_<version>_<arch>.dmg` 以及解包后的 `gpui-app/dist/GpuiSVN.app`。应用包使用脚本生成的 `Info.plist` 和 `gpui-app/assets/icons/icon.icns`。
+
+存在 `scripts/macos/background.tiff` 时（可用 `DMG_BACKGROUND` 覆盖路径），脚本先在暂存目录里放入应用包、`Applications` 软链接，以及由 `scripts/macos/dmg-guide.html` 渲染出的 `Install Guide.html`（`{{APP_NAME}}` 和 `{{VOLUME}}` 会被替换成卷标名），生成可读写镜像后再通过 Finder AppleScript 美化：窗口尺寸对齐图片、背景图取自 `.background/background.tiff`，三个条目分别摆到图里预留的标签底板上。背景图缺失、`osascript` 不可用、`GpuiSVN` 挂载点已被其他卷占用，或美化步骤失败时，脚本打印告警并回退到原来的 `hdiutil create` 简单布局，打包不会中断。中间产物放在 `gpui-app/target/dmg-work/`，背景图会让 DMG 增大约 2.5 MB。
 
 未设置 `APPLE_SIGNING_IDENTITY` 时，脚本会输出 `unsigned build` 并跳过签名。需要在本地为发布版本签名时：
 
