@@ -3209,7 +3209,7 @@ checksum = "f0de0aaa67d6974e0983f6d4ded918b73547db6cb82b61ac2de88576a45b0e81"
 
 [[package]]
 name = "gpuisvn-gpui"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "gpui-kit",
  "jiff",
@@ -6933,7 +6933,7 @@ dependencies = [
 
 [[package]]
 name = "svn-core"
-version = "1.6.0"
+version = "1.7.0"
 dependencies = [
  "base64 0.22.1",
  "chardetng",
