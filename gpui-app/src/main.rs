@@ -3,12 +3,14 @@ mod config;
 mod conflict;
 mod connection;
 mod i18n;
+mod menu;
 mod model;
 mod remote;
 mod stash;
 mod svn_bridge;
 mod ui;
 mod update;
+mod update_preview;
 mod views;
 
 use std::borrow::Cow;
@@ -61,6 +63,27 @@ const TYPE_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
+/// 分支/切换/合并入口图标：同样不在 gpui-kit 默认集内，需随应用打包。
+const ACTION_ICONS: &[(&str, &[u8])] = &[
+    (
+        "icons/git-branch.svg",
+        include_bytes!("../assets/icons/git-branch.svg"),
+    ),
+    (
+        "icons/git-merge.svg",
+        include_bytes!("../assets/icons/git-merge.svg"),
+    ),
+    (
+        "icons/repeat.svg",
+        include_bytes!("../assets/icons/repeat.svg"),
+    ),
+    ("icons/tag.svg", include_bytes!("../assets/icons/tag.svg")),
+    (
+        "icons/arrow-right-left.svg",
+        include_bytes!("../assets/icons/arrow-right-left.svg"),
+    ),
+];
+
 impl gpui_kit::AssetSource for AppAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         if path == "icons/gpuisvn.png" {
@@ -79,7 +102,11 @@ impl gpui_kit::AssetSource for AppAssets {
                 "../assets/icons/monitor.svg"
             ))));
         }
-        if let Some((_, bytes)) = TYPE_ICONS.iter().find(|(icon_path, _)| *icon_path == path) {
+        if let Some((_, bytes)) = TYPE_ICONS
+            .iter()
+            .chain(ACTION_ICONS.iter())
+            .find(|(icon_path, _)| *icon_path == path)
+        {
             return Ok(Some(Cow::Borrowed(bytes)));
         }
         <gpui_kit::assets::Assets as gpui_kit::AssetSource>::load(&gpui_kit::assets::Assets, path)
@@ -116,6 +143,9 @@ fn main() {
         cfg.last_workspace = Some(path);
     }
     gpui_kit::application()
+        // GPUI 默认在 macOS 上关掉最后一个窗口仍保留进程，而本应用没有新建窗口入口，
+        // 所以关闭即退出，避免留下只剩菜单栏的空壳状态。
+        .with_quit_mode(QuitMode::LastWindowClosed)
         .with_assets(AppAssets)
         .run(move |cx| {
             gpui_kit::init(cx);
@@ -129,6 +159,10 @@ fn main() {
                 None,
                 cx,
             );
+            // macOS 的自动隐藏设置会让主题把滚动条切成「仅滚动时显示、停手即淡出」，
+            // diff 的长行因此完全看不到横向滚动条。这里固定为常显，让回退虚拟列表和
+            // 实验性 Diff 组件表现一致。
+            Theme::set_scrollbar_mode(gpui_kit::component::scroll::ScrollbarMode::Always, cx);
 
             let apply_keystroke = if cfg!(target_os = "macos") {
                 "cmd-enter"
@@ -154,11 +188,14 @@ fn main() {
                 ..Default::default()
             };
 
-            gpui_kit::open_window(options, cx, move |window, cx| {
+            // `cfg` 会被窗口闭包接管，菜单文案的语言先取出来。
+            let app_lang = crate::i18n::Lang::from_code(&cfg.language);
+            let (handle, root) = gpui_kit::open_window(options, cx, move |window, cx| {
                 let cfg = cfg.clone();
                 cx.new(|cx| app::AppView::new(cfg, window, cx))
             })
             .expect("failed to open window");
+            menu::install(handle, root, app_lang, cx);
         });
 }
 
@@ -173,6 +210,21 @@ mod asset_tests {
         for path in ["icons/gpuisvn.png", "icons/gpuisvn-dark.png"] {
             let bytes = assets.load(path).unwrap().unwrap();
             assert!(bytes.starts_with(b"\x89PNG"), "{path}");
+        }
+    }
+
+    #[test]
+    fn serves_the_branch_action_icons() {
+        let assets = AppAssets;
+        for path in [
+            "icons/git-branch.svg",
+            "icons/git-merge.svg",
+            "icons/repeat.svg",
+            "icons/tag.svg",
+            "icons/arrow-right-left.svg",
+        ] {
+            let bytes = assets.load(path).unwrap().unwrap();
+            assert!(bytes.starts_with(b"<svg"), "{path}");
         }
     }
 }

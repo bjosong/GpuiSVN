@@ -2,6 +2,11 @@ mod conflicts;
 pub use conflicts::{
     apply_conflict, conflict_details, ConflictDetails, ConflictResolution, PropertyResolution,
 };
+mod branching;
+pub use branching::{
+    create_branch, list_branch_layout, merge_apply, merge_info, merge_preview, switch_with_result,
+    BranchEntry, MergeInfo, MergeResult, MergedFile, RevisionRange, SwitchResult,
+};
 mod executor;
 mod file_filter;
 mod incoming;
@@ -18,7 +23,7 @@ mod status_usn;
 mod unversioned;
 mod update_result;
 mod working_copy;
-pub use update_result::{update_with_result, UpdateResult};
+pub use update_result::{update_with_result, UpdateResult, UpdatedFile};
 pub use working_copy::{move_target, relocate, revert_preview, revert_reviewed};
 
 pub use executor::{configure_credentials, configure_svn_executable, SvnError, SvnRuntimeInfo};

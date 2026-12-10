@@ -134,7 +134,10 @@ fn normalize_server(server: &str) -> Result<String, SvnError> {
 pub(super) fn explicit_urls<'a>(args: &'a [&'a str]) -> Vec<&'a str> {
     let targets = if let Some(separator) = args.iter().position(|arg| *arg == "--") {
         &args[separator + 1..]
-    } else if matches!(args.first(), Some(&"checkout" | &"switch" | &"merge")) {
+    } else if matches!(
+        args.first(),
+        Some(&"checkout" | &"switch" | &"merge" | &"mergeinfo" | &"copy")
+    ) {
         &args[1..]
     } else {
         &[]

@@ -23,13 +23,13 @@ pub struct UpdateResult {
 }
 
 #[derive(Default)]
-struct Node {
-    directory: bool,
-    revision: u64,
-    url: String,
+pub(crate) struct Node {
+    pub(crate) directory: bool,
+    pub(crate) revision: u64,
+    pub(crate) url: String,
 }
 
-fn parse_nodes(xml: &str) -> Result<BTreeMap<String, Node>, SvnError> {
+pub(crate) fn parse_nodes(xml: &str) -> Result<BTreeMap<String, Node>, SvnError> {
     let mut reader = Reader::from_str(xml);
     let mut nodes = BTreeMap::new();
     let mut path = String::new();
@@ -75,7 +75,7 @@ fn parse_nodes(xml: &str) -> Result<BTreeMap<String, Node>, SvnError> {
     Ok(nodes)
 }
 
-async fn snapshot(path: &str) -> Result<BTreeMap<String, Node>, SvnError> {
+pub(crate) async fn snapshot(path: &str) -> Result<BTreeMap<String, Node>, SvnError> {
     let xml = execute_svn(
         &["info", "--xml", "--depth", "infinity", "--", "."],
         Some(path),
@@ -84,7 +84,7 @@ async fn snapshot(path: &str) -> Result<BTreeMap<String, Node>, SvnError> {
     parse_nodes(&xml)
 }
 
-fn notifications(output: &str) -> BTreeMap<String, Vec<u8>> {
+pub(crate) fn notifications(output: &str) -> BTreeMap<String, Vec<u8>> {
     let mut paths = BTreeMap::new();
     for line in output.lines() {
         let bytes = line.as_bytes();
@@ -105,7 +105,10 @@ fn notifications(output: &str) -> BTreeMap<String, Vec<u8>> {
 
 // After the update only changed nodes and their surviving ancestors are needed.
 // Avoid serializing metadata for every unchanged file a second time.
-async fn snapshot_changed(path: &str, output: &str) -> Result<BTreeMap<String, Node>, SvnError> {
+pub(crate) async fn snapshot_changed(
+    path: &str,
+    output: &str,
+) -> Result<BTreeMap<String, Node>, SvnError> {
     let changed = notifications(output);
     if changed.is_empty() {
         return Ok(BTreeMap::new());
@@ -138,7 +141,7 @@ async fn snapshot_changed(path: &str, output: &str) -> Result<BTreeMap<String, N
     Ok(nodes)
 }
 
-fn updated_files(
+pub(crate) fn updated_files(
     output: &str,
     before: &BTreeMap<String, Node>,
     after: &BTreeMap<String, Node>,

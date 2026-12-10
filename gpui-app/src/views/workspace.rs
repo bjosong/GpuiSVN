@@ -1,3 +1,4 @@
+use gpui_kit::base::InteractiveElementExt as _;
 use gpui_kit::component::button::{ButtonVariants as _, DropdownButton};
 use gpui_kit::component::diff::Diff;
 use gpui_kit::component::input::Input;
@@ -8,6 +9,7 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{button::Button, Icon, IconName, Sizable as _};
 use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::component::{h_resizable, resizable_panel};
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 
 use crate::app::{AppView, BatchOp, FileAction};
@@ -998,6 +1000,8 @@ fn diff_panel(
         .overflow_hidden()
         .font_family("Menlo");
 
+    // 实验性 Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
+    let mut diff_owns_scrollbar = false;
     if this.diff_loading {
         body = body.child(
             h_flex()
@@ -1076,14 +1080,18 @@ fn diff_panel(
                 "No textual diff (binary or unchanged).",
             )));
         } else if let Some(state) = this.diff_state.clone() {
+            diff_owns_scrollbar = true;
             body = body.child(Diff::new(&state).flex_1().min_h(px(0.)));
         } else {
             let count = diff.line_offsets.len();
+            let content_width = diff_content_width(&diff.diff, &diff.line_offsets, window);
             body = body.child(virtual_diff_list(
                 "workspace-diff-lines",
                 count,
                 AppView::diff_line,
                 &this.diff_scroll,
+                &this.diff_h_scroll,
+                content_width,
                 *p,
                 cx,
             ));
@@ -1096,52 +1104,148 @@ fn diff_panel(
         )));
     }
 
+    let diff_scroll = this.diff_scroll.clone();
     v_flex()
         .flex_1()
         .h_full()
         .min_w(px(0.))
         .child(header)
-        .child(
-            div().relative().flex_1().min_h(px(0.)).child(body).child(
-                div().absolute().inset_0().child(
-                    Scrollbar::new(&this.diff_scroll)
-                        .axis(ScrollbarAxis::Vertical)
-                        .viewport_from_layout(),
-                ),
-            ),
-        )
+        .child(div().relative().flex_1().min_h(px(0.)).child(body).when(
+            !diff_owns_scrollbar,
+            |this| {
+                this.child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::new(&diff_scroll)
+                            .axis(ScrollbarAxis::Vertical)
+                            .viewport_from_layout(),
+                    ),
+                )
+            },
+        ))
         .into_any_element()
 }
 
+/// 回退（非实验性）diff 虚拟列表：纵向靠 uniform_list，横向靠外层滚动容器。
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn virtual_diff_list(
     id: &'static str,
     count: usize,
     line_of: for<'a> fn(&'a AppView, usize) -> Option<&'a str>,
     scroll: &UniformListScrollHandle,
+    h_scroll: &ScrollHandle,
+    content_width: Pixels,
     palette: Palette,
     cx: &mut Context<AppView>,
 ) -> AnyElement {
-    scrollable_uniform_list(
-        uniform_list(
-            id,
-            count,
-            cx.processor(
-                move |this: &mut AppView,
-                      range: std::ops::Range<usize>,
-                      _window: &mut Window,
-                      _cx: &mut Context<AppView>| {
-                    let mut rows = Vec::with_capacity(range.len());
-                    for index in range {
-                        if let Some(line) = line_of(this, index) {
-                            rows.push(diff_line(line, &palette));
-                        }
+    let list = uniform_list(
+        id,
+        count,
+        cx.processor(
+            move |this: &mut AppView,
+                  range: std::ops::Range<usize>,
+                  _window: &mut Window,
+                  _cx: &mut Context<AppView>| {
+                let mut rows = Vec::with_capacity(range.len());
+                for index in range {
+                    if let Some(line) = line_of(this, index) {
+                        rows.push(diff_line(line, &palette));
                     }
-                    rows
-                },
-            ),
+                }
+                rows
+            },
         ),
-        scroll,
-    )
+    );
+    div()
+        .relative()
+        .flex_1()
+        .min_h(px(0.))
+        .min_w(px(0.))
+        .child(
+            div()
+                .id(format!("diff-hscroll-{id}"))
+                .absolute()
+                .inset_0()
+                .overflow_x_scroll()
+                .lock_scroll_axis()
+                .track_scroll(h_scroll)
+                .child(
+                    v_flex()
+                        .h_full()
+                        .min_w_full()
+                        .w(content_width)
+                        .child(scrollable_uniform_list(list, scroll)),
+                ),
+        )
+        .child(
+            div().absolute().inset_0().child(
+                Scrollbar::new(h_scroll)
+                    .axis(ScrollbarAxis::Horizontal)
+                    .viewport_from_layout(),
+            ),
+        )
+        .into_any_element()
+}
+
+/// 旧虚拟列表把每行按不换行渲染，长行只能被面板右缘裁掉。这里给滚动内容一个
+/// 确定宽度：从整篇 diff 里挑最长的几行做真实排版测量，只测可见行的话横向滚动条
+/// 的长度会随垂直滚动跳动。
+pub(crate) fn diff_content_width(text: &str, offsets: &[u32], window: &mut Window) -> Pixels {
+    // 同一字体的字宽并不完全一致，所以多测几个候选而不是只取字节最长的一行。
+    // candidates 按字节长度降序，最后一个是最短的被保留行，截断时才会丢掉短行。
+    const CANDIDATES: usize = 8;
+    let mut candidates: Vec<(usize, usize, usize)> = Vec::with_capacity(CANDIDATES + 1);
+    for (index, &start_u32) in offsets.iter().enumerate() {
+        let start = start_u32 as usize;
+        let end = offsets
+            .get(index + 1)
+            .map(|&next| (next as usize) - 1)
+            .unwrap_or(text.len());
+        let len = end.saturating_sub(start);
+        if candidates.len() == CANDIDATES
+            && candidates
+                .last()
+                .is_some_and(|(shortest, _, _)| *shortest >= len)
+        {
+            continue;
+        }
+        let at = candidates.partition_point(|(widest, _, _)| *widest >= len);
+        candidates.insert(at, (len, start, end));
+        candidates.truncate(CANDIDATES);
+    }
+
+    let font_size = window.rem_size() * 0.75;
+    let font = Font {
+        family: SharedString::from("Menlo"),
+        ..Font::default()
+    };
+    let mut widest = px(0.);
+    for (_, start, end) in candidates {
+        let Some(line) = text.get(start..end) else {
+            continue;
+        };
+        // 最后一行的切片会带上结尾的换行符，shape_line 不接受换行。
+        let line = line.trim_end_matches(['\r', '\n']);
+        let shown: SharedString = rendered_line(line).into();
+        let width = window
+            .text_system()
+            .shape_line(
+                shown.clone(),
+                font_size,
+                &[TextRun {
+                    len: shown.len(),
+                    font: font.clone(),
+                    color: Hsla::default(),
+                    background_color: None,
+                    underline: None,
+                    strikethrough: None,
+                }],
+                None,
+            )
+            .width;
+        widest = widest.max(width);
+    }
+    // 加上行内左右内边距，最后一行文字才不会被裁。
+    widest + px(16.)
 }
 
 /// Wraps a `uniform_list` in the scroll viewport used by both diff panes.
@@ -1407,6 +1511,191 @@ mod experimental_diff_tests {
                         Some("before\nlocal\nincoming\nafter\n")
                     );
                 });
+
+                cx.update(|_window, cx| {
+                    cx.background_executor().forbid_parking();
+                    cx.quit();
+                });
+                cx.run_until_parked();
+            }),
+        );
+    }
+}
+
+#[cfg(test)]
+mod diff_h_scroll_tests {
+    use gpui_kit::base::InteractiveElementExt as _;
+    use gpui_kit::component::v_flex;
+    use gpui_kit::prelude::*;
+    use gpui_kit::{
+        div, point, px, run_test_once, Context, IntoElement, Render, ScrollHandle, SharedString,
+        TestAppContext, Window,
+    };
+
+    use super::{diff_content_width, DIFF_ROW_HEIGHT};
+
+    /// 视口宽度，一行 400 个等宽字符远超它。
+    const VIEWPORT_WIDTH: f32 = 800.;
+
+    struct DiffHScrollHarness {
+        h_scroll: ScrollHandle,
+        text: SharedString,
+        offsets: Vec<u32>,
+        row: SharedString,
+    }
+
+    impl Render for DiffHScrollHarness {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let content_width = diff_content_width(&self.text, &self.offsets, window);
+            div().w(px(VIEWPORT_WIDTH)).h(px(400.)).child(
+                v_flex().size_full().child(
+                    div().relative().flex_1().min_h(px(0.)).min_w(px(0.)).child(
+                        div()
+                            .id("harness-diff-hscroll")
+                            .absolute()
+                            .inset_0()
+                            .overflow_x_scroll()
+                            .lock_scroll_axis()
+                            .track_scroll(&self.h_scroll)
+                            .child(
+                                v_flex().h_full().min_w_full().w(content_width).child(
+                                    div()
+                                        .id("harness-diff-row")
+                                        .debug_selector(|| "diff-row".into())
+                                        .w_full()
+                                        .h(px(DIFF_ROW_HEIGHT))
+                                        .overflow_hidden()
+                                        .whitespace_nowrap()
+                                        .child(self.row.clone()),
+                                ),
+                            ),
+                    ),
+                ),
+            )
+        }
+    }
+
+    /// 一条远超视口的长行，夹在大量短行之间。
+    const LONG_LINE: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+    /// 长行之前先铺 200 行短文本，模拟真实 diff：长行既不在开头也不在结尾。
+    fn mixed_diff_text() -> String {
+        let mut text = String::new();
+        for index in 0..200 {
+            text.push_str(&format!("@@ -{index} +{index} @@\n"));
+        }
+        text.push_str(&format!("+{LONG_LINE}\n"));
+        for index in 0..200 {
+            text.push_str(&format!(" context {index}\n"));
+        }
+        text
+    }
+
+    /// 只为拿到一个 Window 做文本测量。
+    struct MeasureHarness;
+
+    impl Render for MeasureHarness {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    /// 回归：候选行必须按长度降序保留，写反成升序时取到的是最短的几行，
+    /// 内容宽度小于视口，横向滚动条被 `scroll_area <= viewport` 判为不需要而隐藏。
+    #[test]
+    fn content_width_follows_the_longest_line_not_the_shortest() {
+        let mixed = mixed_diff_text();
+        let mixed_offsets = svn_core::diff_document::line_offsets(&mixed);
+        let short_only = "@@ -1 +1 @@\n-a\n+b\n context\n".to_string();
+        let short_offsets = svn_core::diff_document::line_offsets(&short_only);
+        run_test_once(
+            0,
+            Box::new(move |dispatcher| {
+                let mut cx = TestAppContext::build(dispatcher.clone(), Some("diff content width"));
+                cx.update(|cx| gpui_kit::init(cx));
+                let (_view, cx) = cx.add_window_view(|_window, _cx| MeasureHarness);
+                let (mixed_width, short_width) = cx.update(|window, _cx| {
+                    (
+                        diff_content_width(&mixed, &mixed_offsets, window),
+                        diff_content_width(&short_only, &short_offsets, window),
+                    )
+                });
+                assert!(
+                    mixed_width > px(VIEWPORT_WIDTH),
+                    "含 400 字符长行的内容宽度应超出 {VIEWPORT_WIDTH}px，实际 {mixed_width:?}"
+                );
+                assert!(
+                    short_width < px(VIEWPORT_WIDTH),
+                    "全是短行时不该产生横向溢出，实际 {short_width:?}"
+                );
+
+                cx.update(|_window, cx| {
+                    cx.background_executor().forbid_parking();
+                    cx.quit();
+                });
+                cx.run_until_parked();
+            }),
+        );
+    }
+
+    /// 回归：回退虚拟列表的行不换行也不裁切，长行必须靠横向滚动看完。
+    #[test]
+    fn long_diff_line_can_scroll_horizontally() {
+        let text = mixed_diff_text();
+        let long_line = format!("+{LONG_LINE}");
+        run_test_once(
+            0,
+            Box::new(move |dispatcher| {
+                let mut cx =
+                    TestAppContext::build(dispatcher.clone(), Some("diff horizontal scroll"));
+                cx.update(|cx| {
+                    gpui_kit::init(cx);
+                    gpui_kit::component::Theme::change(
+                        gpui_kit::component::ThemeMode::Light,
+                        None,
+                        cx,
+                    );
+                });
+                let h_scroll = ScrollHandle::new();
+                let view_scroll = h_scroll.clone();
+                let view_text = SharedString::from(text.clone());
+                let view_row = SharedString::from(long_line.clone());
+                let offsets = svn_core::diff_document::line_offsets(&text);
+                let (_view, cx) = cx.add_window_view(move |_window, _cx| DiffHScrollHarness {
+                    h_scroll: view_scroll.clone(),
+                    text: view_text.clone(),
+                    offsets: offsets.clone(),
+                    row: view_row.clone(),
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+
+                let max = h_scroll.max_offset();
+                assert!(
+                    max.x > px(0.),
+                    "长行必须有横向滚动范围，实际 scroll 上限 {max:?}"
+                );
+                let row = cx
+                    .debug_bounds("diff-row")
+                    .expect("the diff row must be laid out");
+                assert!(
+                    row.size.width > px(VIEWPORT_WIDTH),
+                    "内容宽度应超出 {VIEWPORT_WIDTH}px 视口，实际 {:?}",
+                    row.size.width
+                );
+
+                cx.update(|window, _cx| {
+                    h_scroll.set_offset(point(px(-400.), px(0.)));
+                    window.refresh();
+                });
+                cx.update(|window, cx| window.draw(cx).clear(cx));
+                let row = cx
+                    .debug_bounds("diff-row")
+                    .expect("the diff row must stay laid out");
+                assert!(
+                    row.origin.x <= px(-300.),
+                    "横向滚动后整行应左移，实际起点 {:?}",
+                    row.origin.x
+                );
 
                 cx.update(|_window, cx| {
                     cx.background_executor().forbid_parking();

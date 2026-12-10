@@ -40,6 +40,21 @@ gpui_kit::actions!(
     ]
 );
 
+// 系统菜单项对应的 action，只在 macOS 菜单栏里使用（见 `menu.rs`）。
+#[cfg(target_os = "macos")]
+gpui_kit::actions!(
+    gpuisvn,
+    [
+        OpenSettings,
+        QuitApp,
+        HideApp,
+        HideOtherApps,
+        MinimizeWindow,
+        ZoomWindow,
+        ToggleFullScreen
+    ]
+);
+
 /// 主题偏好对应的窗口外观：`auto` 返回 `None`，让系统继续控制浅色/深色。
 pub fn theme_appearance_preference(theme: &str) -> Option<WindowAppearance> {
     match theme.to_ascii_lowercase().as_str() {
@@ -80,6 +95,8 @@ pub struct AppView {
     /// 本地文件是否存在、可用系统方式打开。
     pub preview_can_open: bool,
     pub diff_scroll: UniformListScrollHandle,
+    /// 回退虚拟列表的横向滚动句柄（实验性 Diff 组件自带横向滚动）。
+    pub diff_h_scroll: ScrollHandle,
     /// 工作区/提交/属性三个文件列表的滚动条句柄（uniform_list 不自绘滚动条）。
     pub workspace_scroll: UniformListScrollHandle,
     pub commit_scroll: UniformListScrollHandle,
@@ -108,6 +125,14 @@ pub struct AppView {
     pub confirm: Option<PendingConfirm>,
     /// 属性页文件操作（还原/取消加入/移动/重定位）的输入浮层。
     pub file_op: Option<FileOpDialog>,
+    /// 分支/标签创建浮层（svn copy + 可选切换）。
+    pub branch_dialog: Option<BranchDialog>,
+    /// svn switch 切换分支浮层。
+    pub switch_dialog: Option<SwitchDialog>,
+    /// 合并浮层（预览 → 应用到工作副本）。
+    pub merge_dialog: Option<MergeDialog>,
+    /// 标准布局分支选择浮层，点选后回填 Switch/Merge 的 URL 输入框。
+    pub branch_picker: Option<BranchPicker>,
     /// 侧边栏分组名与工作副本显示名的输入浮层。
     pub name_prompt: Option<NamePrompt>,
     /// 正在运行的可取消任务（检出/更新/提交）。
@@ -159,10 +184,16 @@ pub struct AppView {
     /// 日志面板中仍在运行的 diff 的中止句柄。
     pub log_diff_task: Option<tokio::task::AbortHandle>,
     pub log_diff_scroll: UniformListScrollHandle,
+    /// 日志页回退虚拟列表的横向滚动句柄。
+    pub log_diff_h_scroll: ScrollHandle,
     /// 实验性渲染：日志 diff 的 Diff 视图状态；`None` 表示回退旧虚拟列表。
     pub log_diff_state: Option<Entity<DiffState>>,
     /// 实验性日志 diff 的模式：`false` 行内，`true` 并排。
     pub log_diff_split: bool,
+    /// 日志页变更路径若为图片，这里存解码后的图片资源，与更新页一致。
+    pub log_diff_image: Option<Arc<Image>>,
+    /// 日志页选中路径是二进制（或目录）：不做文本差异，只给提示。
+    pub log_diff_binary: bool,
     /// Heights of the revision detail / diff split inside the right pane.
     pub log_detail_split: Entity<ResizableState>,
     /// Cleared until the detail split has been given its default height once.
@@ -171,6 +202,35 @@ pub struct AppView {
     pub incoming: Option<svn_core::svn::IncomingState>,
     pub update_result: Option<svn_core::svn::UpdateResult>,
     pub update_loading: bool,
+    /// 待更新版本列表的滚动条句柄（uniform_list 不自绘滚动条）。
+    pub update_incoming_scroll: UniformListScrollHandle,
+    /// 待更新列表里选中的版本下标，选中后右栏列出它的变更路径。
+    pub incoming_selected: Option<usize>,
+    /// 右栏上方清单当前显示「待更新版本的路径」还是「更新结果」。
+    pub update_files_tab: UpdateFilesTab,
+    /// 更新页选中的一条差异（版本路径或更新结果文件）。
+    pub update_diff: Option<svn_core::svn::DiffDisplay>,
+    pub update_diff_loading: bool,
+    pub update_diff_error: Option<String>,
+    /// 更新页变更文件是图片时的预览。
+    pub update_diff_image: Option<Arc<Image>>,
+    /// 更新页差异目标是二进制文件，不做文本比对。
+    pub update_diff_binary: bool,
+    /// 当前差异的目标，兼任列表高亮与迟到结果的代次校验。
+    pub update_diff_request: Option<UpdateDiffRequest>,
+    /// 更新页仍在运行的 `svn diff` 的中止句柄。
+    pub update_diff_task: Option<tokio::task::AbortHandle>,
+    pub update_diff_scroll: UniformListScrollHandle,
+    /// 更新页回退虚拟列表的横向滚动句柄。
+    pub update_diff_h_scroll: ScrollHandle,
+    /// 实验性渲染：更新页 diff 的 Diff 视图状态；`None` 表示回退旧虚拟列表。
+    pub update_diff_state: Option<Entity<DiffState>>,
+    /// 实验性更新页 diff 的模式：`false` 行内，`true` 并排。
+    pub update_diff_split: bool,
+    /// Heights of the changed-files / diff split inside the right pane.
+    pub update_detail_split: Entity<ResizableState>,
+    /// Cleared until the update split has been given its default height once.
+    pub update_detail_split_ready: Rc<Cell<bool>>,
 
     pub checkout_url: Entity<InputState>,
     pub checkout_path: Entity<InputState>,
@@ -305,6 +365,7 @@ impl AppView {
             preview_image: None,
             preview_can_open: false,
             diff_scroll: UniformListScrollHandle::new(),
+            diff_h_scroll: ScrollHandle::new(),
             workspace_scroll: UniformListScrollHandle::new(),
             commit_scroll: UniformListScrollHandle::new(),
             prop_scroll: UniformListScrollHandle::new(),
@@ -323,6 +384,10 @@ impl AppView {
             selected_files: HashSet::new(),
             confirm: None,
             file_op: None,
+            branch_dialog: None,
+            switch_dialog: None,
+            merge_dialog: None,
+            branch_picker: None,
             name_prompt: None,
             task: None,
             checkout_error: None,
@@ -355,13 +420,32 @@ impl AppView {
             log_diff_request: None,
             log_diff_task: None,
             log_diff_scroll: UniformListScrollHandle::new(),
+            log_diff_h_scroll: ScrollHandle::new(),
             log_diff_state: None,
             log_diff_split: false,
+            log_diff_image: None,
+            log_diff_binary: false,
             log_detail_split: cx.new(|_| ResizableState::default()),
             log_detail_split_ready: Rc::new(Cell::new(false)),
             incoming: None,
             update_result: None,
             update_loading: false,
+            update_incoming_scroll: UniformListScrollHandle::new(),
+            incoming_selected: None,
+            update_files_tab: UpdateFilesTab::Incoming,
+            update_diff: None,
+            update_diff_loading: false,
+            update_diff_error: None,
+            update_diff_request: None,
+            update_diff_task: None,
+            update_diff_scroll: UniformListScrollHandle::new(),
+            update_diff_h_scroll: ScrollHandle::new(),
+            update_diff_state: None,
+            update_diff_split: false,
+            update_diff_image: None,
+            update_diff_binary: false,
+            update_detail_split: cx.new(|_| ResizableState::default()),
+            update_detail_split_ready: Rc::new(Cell::new(false)),
             checkout_url,
             checkout_path,
             remote_browse: None,
@@ -438,6 +522,8 @@ impl AppView {
         // Dragging the log divider resizes the list; redraw as its widths change.
         cx.observe(&this.log_split, |_, _, cx| cx.notify()).detach();
         cx.observe(&this.log_detail_split, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe(&this.update_detail_split, |_, _, cx| cx.notify())
             .detach();
 
         // 跟随系统时，操作系统切换浅色/深色后自动同步主题。
@@ -599,7 +685,7 @@ impl AppView {
         self.commit_selected.clear();
         self.logs.clear();
         self.recent_messages.clear();
-        self.incoming = None;
+        self.reset_update_state();
         self.error = None;
         self.notice = None;
         self.refresh_workspace(cx);
@@ -766,7 +852,7 @@ impl AppView {
             self.clear_log_diff();
             self.commit_selected.clear();
             self.logs.clear();
-            self.incoming = None;
+            self.reset_update_state();
             self.conflict.reset();
             self.cfg.last_workspace = None;
             if let Some(next) = next {
@@ -1221,7 +1307,7 @@ impl AppView {
         );
     }
 
-    fn sync_diff_view(
+    pub(crate) fn sync_diff_view(
         slot: &mut Option<Entity<DiffState>>,
         display: Option<&svn_core::svn::DiffDisplay>,
         split: bool,
@@ -2381,6 +2467,8 @@ impl AppView {
         self.log_diff = None;
         self.log_diff_loading = false;
         self.log_diff_error = None;
+        self.log_diff_image = None;
+        self.log_diff_binary = false;
     }
 
     /// 中止日志面板里正在计算的 diff（不动界面显示）。
@@ -2415,6 +2503,8 @@ impl AppView {
         self.log_diff_request = Some(request.clone());
         self.log_diff = None;
         self.log_diff_error = None;
+        self.log_diff_image = None;
+        self.log_diff_binary = false;
         self.log_diff_loading = true;
         self.log_diff_scroll
             .0
@@ -2432,8 +2522,9 @@ impl AppView {
         let handle = svn_bridge::spawn(async move {
             // A repository-relative target also resolves paths the working
             // copy no longer has, such as the ones a commit deleted.
+            // 走 file_preview：图片/二进制先分类，只有文本才真的算 diff。
             let target = format!("^{path}");
-            svn_core::svn::diff_for_display(&workspace, &target, Some(revision), None)
+            svn_core::svn::file_preview(&workspace, &target, Some(revision), None)
                 .await
                 .map_err(|e| e.to_string())
         });
@@ -2450,12 +2541,23 @@ impl AppView {
                 // 路径高亮、面板分支判断），成功后必须保留，只在切换/取消/翻页时清。
                 this.log_diff_loading = false;
                 match result {
-                    Ok(Ok(diff)) => this.log_diff = Some(diff),
+                    Ok(Ok(preview)) => {
+                        this.log_diff_binary = preview.preview_kind == "binary";
+                        this.log_diff_image = preview.image_data.as_deref().and_then(|url| {
+                            let (mime, bytes) = svn_core::svn::decode_image_data(url)?;
+                            let format = ImageFormat::from_mime_type(mime)?;
+                            Some(Arc::new(Image::from_bytes(format, bytes)))
+                        });
+                        this.log_diff = Some(preview.result);
+                    }
                     Ok(Err(error)) => this.log_diff_error = Some(error),
                     // 被取消：状态已由取消方清理。
                     Err(_cancelled) => {}
                 }
-                this.sync_experimental_diff(cx);
+                // 图片和二进制没有文本差异可解析，实验性视图保持空。
+                if !this.log_diff_binary && this.log_diff_image.is_none() {
+                    this.sync_experimental_diff(cx);
+                }
                 cx.notify();
             });
         })
@@ -2580,7 +2682,13 @@ impl AppView {
             let _ = this.update(cx, |this, cx| {
                 this.update_loading = false;
                 match result {
-                    Ok(state) => this.incoming = Some(state),
+                    Ok(state) => {
+                        // 清单变了，旧选中项与差异预览不再对应，默认落在最新一条。
+                        let selected = state.logs.first().map(|_| 0);
+                        this.incoming = Some(state);
+                        this.incoming_selected = selected;
+                        this.clear_update_diff();
+                    }
                     Err(error) => this.fail_with_retry(error, RetryAction::Incoming, cx),
                 }
                 cx.notify();
@@ -2682,10 +2790,44 @@ impl AppView {
                             update.files.len()
                         ));
                         this.update_result = Some(update);
+                        // 更新完直接落在「更新结果」清单上，便于逐个文件看差异。
+                        this.update_files_tab = UpdateFilesTab::Result;
                         this.refresh_workspace(cx);
                         this.load_incoming(cx);
                     }
                     Ok(Err(error)) => this.fail_with_retry(error, RetryAction::Update, cx),
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 清理工作副本：解除中断操作留下的锁定（E155004）并回收未用空间。
+    pub fn run_cleanup(&mut self, cx: &mut Context<Self>) {
+        let Some(path) = self.current_path.clone() else {
+            return;
+        };
+        let handle = svn_bridge::spawn(async move {
+            svn_core::svn::cleanup(&path)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.begin_task(TaskKind::Cleanup, &handle, cx);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_task(cx) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(_)) => {
+                        this.notice =
+                            Some(this.lang().pick("清理完成", "Cleanup complete").to_string());
+                        this.refresh_workspace(cx);
+                    }
+                    Ok(Err(error)) => this.error = Some(error),
                     Err(error) => this.error = Some(error.to_string()),
                 }
                 cx.notify();
@@ -3276,39 +3418,7 @@ impl AppView {
         let Some(diff) = self.log_diff.clone() else {
             return;
         };
-        let Some(workspace) = self.current_path.clone() else {
-            return;
-        };
-        let preset = self.cfg.diff_tool_preset.clone();
-        let custom = self.cfg.diff_tool_path.clone();
-        let (old_rev, new_rev, target) = (diff.old_revision, diff.new_revision, diff.path.clone());
-        if new_rev == 0 {
-            return;
-        }
-        cx.spawn(async move |this, cx| {
-            let result = svn_bridge::run(async move {
-                let old_text =
-                    match svn_core::svn::cat(&workspace, &target, &old_rev.to_string()).await {
-                        Ok(text) => text,
-                        // 该修订尚不存在（本次新增）时按空文件比对。
-                        Err(_) => String::new(),
-                    };
-                let new_text =
-                    match svn_core::svn::cat(&workspace, &target, &new_rev.to_string()).await {
-                        Ok(text) => text,
-                        // 该修订已不存在（本次删除）时按空文件比对。
-                        Err(_) => String::new(),
-                    };
-                let dir = external_diff_dir("log")?;
-                let name = diff_display_name(&target);
-                let old_path = write_diff_side(&dir, &format!("r{old_rev}"), &name, &old_text)?;
-                let new_path = write_diff_side(&dir, &format!("r{new_rev}"), &name, &new_text)?;
-                svn_bridge::launch_diff_tool(&preset, &custom, &old_path, &new_path, None, None)
-            })
-            .await;
-            let _ = this.update(cx, |this, cx| this.report_external_diff(result, cx));
-        })
-        .detach();
+        self.open_external_revision_diff(diff, "log", cx);
     }
 
     /// 冲突的外部比对：本地/仓库/共同祖先各写一份临时文件（保留原文件名以命中
@@ -3374,7 +3484,11 @@ impl AppView {
         .detach();
     }
 
-    fn report_external_diff(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+    pub(crate) fn report_external_diff(
+        &mut self,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
         match result {
             Ok(()) => {
                 self.notice = Some(
@@ -3661,6 +3775,7 @@ impl AppView {
         }
         self.sync_component_locale();
         self.sync_placeholders(window, cx);
+        crate::menu::refresh(self.lang(), cx);
         // 已创建的日期选择器持有自己的渲染状态，语言变化后需要重新布局，
         // 日历弹层里的月份与星期文案才会跟着切换。
         self.log_date_from.update(cx, |_, cx| cx.notify());
@@ -4100,6 +4215,600 @@ impl AppView {
         self.refresh_workspace(cx);
     }
 
+    // ---------- 分支 / 标签 / 切换 / 合并 ----------
+
+    pub fn open_branch_dialog(
+        &mut self,
+        kind: BranchKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.info.is_none() || self.current_path.is_none() {
+            return;
+        }
+        self.error = None;
+        let lang = self.lang();
+        let name = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick(
+                "分支名称，例如 feature-login",
+                "Branch name, e.g. feature-login",
+            ))
+        });
+        let revision = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(lang.pick("源版本（留空 = HEAD）", "Source revision (blank = HEAD)"))
+        });
+        let message = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(lang.pick("提交说明（必填）", "Log message (required)"))
+        });
+        self.branch_dialog = Some(BranchDialog {
+            kind,
+            name,
+            revision,
+            message,
+            switch_after: kind == BranchKind::Branch,
+            error: None,
+        });
+        cx.notify();
+    }
+
+    pub fn close_branch_dialog(&mut self, cx: &mut Context<Self>) {
+        self.branch_dialog = None;
+        cx.notify();
+    }
+
+    pub fn set_branch_kind(&mut self, kind: BranchKind, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.branch_dialog.as_mut() {
+            if dialog.kind != kind {
+                dialog.kind = kind;
+                dialog.switch_after = kind == BranchKind::Branch;
+                dialog.error = None;
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn toggle_branch_switch(&mut self, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.branch_dialog.as_mut() {
+            dialog.switch_after = !dialog.switch_after;
+            cx.notify();
+        }
+    }
+
+    pub fn submit_branch_dialog(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        let Some(dialog) = self.branch_dialog.clone() else {
+            return;
+        };
+        let (Some(_), Some(info)) = (self.current_path.clone(), self.info.clone()) else {
+            return;
+        };
+        let lang = self.lang();
+        let name = dialog.name.read(cx).value().trim().to_string();
+        let revision_text = dialog.revision.read(cx).value().trim().to_string();
+        let message = dialog.message.read(cx).value().trim().to_string();
+        let problem = if branch_target_url(&info.repository_root, dialog.kind, &name).is_none() {
+            Some(lang.pick(
+                "名称不能为空，且不能包含路径分隔符、@ 或空白字符",
+                "Name must not be empty or contain path separators, @ or whitespace",
+            ))
+        } else if !revision_text.is_empty() && parse_positive_revision(&revision_text).is_none() {
+            Some(lang.pick(
+                "源版本需为正整数（可带 r 前缀），或留空表示 HEAD",
+                "Source revision must be a positive integer (r-prefix allowed) or blank for HEAD",
+            ))
+        } else if message.is_empty() {
+            Some(lang.pick("请填写提交说明", "Enter a log message"))
+        } else {
+            None
+        };
+        if let Some(message_text) = problem {
+            if let Some(open) = self.branch_dialog.as_mut() {
+                open.error = Some(message_text.to_string());
+            }
+            cx.notify();
+            return;
+        }
+        let target =
+            branch_target_url(&info.repository_root, dialog.kind, &name).unwrap_or_default();
+        let revision = parse_positive_revision(&revision_text);
+        let switch_after = dialog.switch_after && dialog.kind == BranchKind::Branch;
+        self.branch_dialog = None;
+        self.run_branch_create(info.url, target, revision, message, switch_after, cx);
+    }
+
+    fn run_branch_create(
+        &mut self,
+        from_url: String,
+        target: String,
+        revision: Option<u64>,
+        message: String,
+        switch_after: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let workspace = self.current_path.clone().unwrap_or_default();
+        let kind_label = self
+            .lang()
+            .pick(
+                if switch_after {
+                    "创建并切换"
+                } else {
+                    "创建"
+                },
+                "create",
+            )
+            .to_string();
+        let handle = svn_bridge::spawn(async move {
+            let output = svn_core::svn::create_branch(&from_url, &target, revision, &message)
+                .await
+                .map_err(|e| e.to_string())?;
+            let mut switched: Option<(usize, bool)> = None;
+            if switch_after {
+                let result = svn_core::svn::switch_with_result(&workspace, &target)
+                    .await
+                    .map_err(|e| format!("{e}（分支已创建，切换失败）"))?;
+                switched = Some((result.files.len(), result.has_conflicts));
+            }
+            Ok::<_, String>((output, switched))
+        });
+        self.begin_task(TaskKind::Branch, &handle, cx);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_task(cx) {
+                    return;
+                }
+                match result {
+                    Ok(Ok((_, switched))) => {
+                        let lang = this.lang();
+                        let mut notice = format!(
+                            "{}: {}",
+                            kind_label,
+                            lang.pick("分支/标签已创建", "branch/tag created")
+                        );
+                        if let Some((files, conflicts)) = switched {
+                            let detail = if conflicts {
+                                lang.pick(
+                                    "已切换，存在冲突请先解决",
+                                    "switched with conflicts, resolve first",
+                                )
+                                .to_string()
+                            } else {
+                                format!(
+                                    "{} ({files})",
+                                    lang.pick(
+                                        "已切换到新分支，文件变更",
+                                        "switched, files changed"
+                                    )
+                                )
+                            };
+                            notice.push_str(" · ");
+                            notice.push_str(&detail);
+                            this.set_page(Page::Workspace, cx);
+                        }
+                        this.notice = Some(notice);
+                        this.refresh_workspace(cx);
+                        this.load_incoming(cx);
+                    }
+                    Ok(Err(error)) => this.error = Some(error),
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_switch_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(info) = self.info.clone() else {
+            return;
+        };
+        self.error = None;
+        let lang = self.lang();
+        let url = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick(
+                "要切换到的分支 URL（本机仓库可填绝对路径）",
+                "Branch URL to switch to (local path allowed)",
+            ))
+        });
+        url.update(cx, |state, cx| state.set_value(info.url, window, cx));
+        self.switch_dialog = Some(SwitchDialog { url, error: None });
+        cx.notify();
+    }
+
+    pub fn close_switch_dialog(&mut self, cx: &mut Context<Self>) {
+        self.switch_dialog = None;
+        self.branch_picker = None;
+        cx.notify();
+    }
+
+    /// 打开分支选择浮层，后台枚举仓库 trunk/branches/tags 布局。
+    pub fn open_branch_picker(&mut self, target: BranchPickerTarget, cx: &mut Context<Self>) {
+        let Some(root) = self.info.as_ref().map(|info| info.repository_root.clone()) else {
+            return;
+        };
+        self.branch_picker = Some(BranchPicker {
+            target,
+            entries: Vec::new(),
+            error: None,
+            loading: true,
+        });
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = svn_bridge::run(async move {
+                svn_core::svn::list_branch_layout(&root)
+                    .await
+                    .map_err(|e| e.to_string())
+            })
+            .await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(picker) = this.branch_picker.as_mut() {
+                    picker.loading = false;
+                    match result {
+                        Ok(entries) => picker.entries = entries,
+                        Err(error) => picker.error = Some(error),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn close_branch_picker(&mut self, cx: &mut Context<Self>) {
+        self.branch_picker = None;
+        cx.notify();
+    }
+
+    /// 点选分支：把 URL 回填到目标输入框并关闭浮层；合并源选中后自动查询未合并版本。
+    pub fn pick_branch(&mut self, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.branch_picker.as_ref().map(|picker| picker.target) else {
+            return;
+        };
+        let input = match target {
+            BranchPickerTarget::Switch => {
+                self.switch_dialog.as_ref().map(|dialog| dialog.url.clone())
+            }
+            BranchPickerTarget::MergeSource => self
+                .merge_dialog
+                .as_ref()
+                .map(|dialog| dialog.source.clone()),
+        };
+        if let Some(input) = input {
+            input.update(cx, |state, cx| state.set_value(&url, window, cx));
+        }
+        self.branch_picker = None;
+        if target == BranchPickerTarget::MergeSource && self.merge_dialog.is_some() {
+            self.load_merge_eligible(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn submit_switch_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.switch_dialog.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let lang = self.lang();
+        let url = relocate_url_input(dialog.url.read(cx).value().trim());
+        if !valid_relocate_url(&url) {
+            if let Some(open) = self.switch_dialog.as_mut() {
+                open.error = Some(
+                    lang.pick(
+                        "URL 需以 http/https/svn/svn+ssh/file 开头（本机仓库可直接填绝对路径）",
+                        "URL must start with http/https/svn/svn+ssh/file (a local absolute path works too)",
+                    )
+                    .to_string(),
+                );
+            }
+            cx.notify();
+            return;
+        }
+        self.switch_dialog = None;
+        let handle = svn_bridge::spawn(async move {
+            svn_core::svn::switch_with_result(&workspace, &url)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.begin_task(TaskKind::Switch, &handle, cx);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_task(cx) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(switched)) => {
+                        let lang = this.lang();
+                        this.notice = Some(format!(
+                            "{}: {}{}",
+                            lang.pick("切换完成", "Switch complete"),
+                            switched.files.len(),
+                            if switched.has_conflicts {
+                                format!(
+                                    " · {}",
+                                    lang.pick(
+                                        "存在冲突，请在工作区解决",
+                                        "has conflicts, resolve in workspace"
+                                    )
+                                )
+                            } else {
+                                String::new()
+                            }
+                        ));
+                        this.set_page(Page::Workspace, cx);
+                        this.refresh_workspace(cx);
+                        this.load_incoming(cx);
+                    }
+                    Ok(Err(error)) => this.error = Some(error),
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn open_merge_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.current_path.is_none() {
+            return;
+        }
+        self.error = None;
+        let lang = self.lang();
+        let source = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick(
+                "源分支 URL（本机仓库可填绝对路径）",
+                "Source branch URL (local path allowed)",
+            ))
+        });
+        let from_rev = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick("起始版本", "From revision"))
+        });
+        let to_rev = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(lang.pick("结束版本（HEAD 可填最新号）", "To revision"))
+        });
+        let target = cx.new(|cx| {
+            InputState::new(window, cx).placeholder(lang.pick(
+                "合并到工作副本内的相对路径（留空 = 根）",
+                "Relative target inside the working copy (blank = root)",
+            ))
+        });
+        self.merge_dialog = Some(MergeDialog {
+            source,
+            mode: MergeMode::Branch,
+            from_rev,
+            to_rev,
+            target,
+            eligible: None,
+            preview: None,
+            error: None,
+            loading: false,
+        });
+        cx.notify();
+    }
+
+    pub fn close_merge_dialog(&mut self, cx: &mut Context<Self>) {
+        self.merge_dialog = None;
+        self.branch_picker = None;
+        cx.notify();
+    }
+
+    pub fn set_merge_mode(&mut self, mode: MergeMode, cx: &mut Context<Self>) {
+        if let Some(dialog) = self.merge_dialog.as_mut() {
+            if dialog.mode != mode {
+                dialog.mode = mode;
+                dialog.preview = None;
+                dialog.error = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// 当前表单里的合并参数校验；Ok(None) = 分支全量合并，Ok(Some) = 区间。
+    fn merge_params(
+        &self,
+        dialog: &MergeDialog,
+        cx: &Context<Self>,
+    ) -> Result<Option<(u64, u64)>, String> {
+        let lang = self.lang();
+        let source = relocate_url_input(dialog.source.read(cx).value().trim());
+        if !valid_relocate_url(&source) {
+            return Err(lang
+                .pick(
+                    "请填写源分支 URL（http/https/svn/svn+ssh/file，本机仓库可填绝对路径）",
+                    "Enter a source branch URL (http/https/svn/svn+ssh/file, local path allowed)",
+                )
+                .to_string());
+        }
+        if dialog.mode == MergeMode::Range {
+            let from = dialog.from_rev.read(cx).value().trim().to_string();
+            let to = dialog.to_rev.read(cx).value().trim().to_string();
+            let (Some(start), Some(end)) =
+                (parse_positive_revision(&from), parse_positive_revision(&to))
+            else {
+                return Err(lang
+                    .pick(
+                        "区间合并需填写起止版本（正整数）",
+                        "Range merge needs both revisions",
+                    )
+                    .to_string());
+            };
+            if start == end {
+                return Err(lang
+                    .pick("起止版本不能相同", "Start and end revisions must differ")
+                    .to_string());
+            }
+            return Ok(Some((start, end)));
+        }
+        Ok(None)
+    }
+
+    pub fn load_merge_eligible(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.merge_dialog.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let source = relocate_url_input(dialog.source.read(cx).value().trim());
+        if !valid_relocate_url(&source) || dialog.loading {
+            return;
+        }
+        if let Some(open) = self.merge_dialog.as_mut() {
+            open.loading = true;
+            open.error = None;
+        }
+        cx.notify();
+        let handle = svn_bridge::spawn(async move {
+            svn_core::svn::merge_info(&source, &workspace)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(open) = this.merge_dialog.as_mut() {
+                    open.loading = false;
+                    match result {
+                        Ok(Ok(info)) => open.eligible = Some(info.eligible),
+                        Ok(Err(error)) => open.error = Some(error),
+                        Err(error) => open.error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn preview_merge(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.merge_dialog.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        if dialog.loading {
+            return;
+        }
+        let params = match self.merge_params(&dialog, cx) {
+            Ok(range) => range,
+            Err(error) => {
+                if let Some(open) = self.merge_dialog.as_mut() {
+                    open.error = Some(error);
+                }
+                cx.notify();
+                return;
+            }
+        };
+        let source = relocate_url_input(dialog.source.read(cx).value().trim());
+        let target_input = dialog.target.read(cx).value().trim().to_string();
+        let target = if target_input.is_empty() {
+            None
+        } else {
+            Some(target_input)
+        };
+        if let Some(open) = self.merge_dialog.as_mut() {
+            open.loading = true;
+            open.error = None;
+            open.preview = None;
+        }
+        cx.notify();
+        let handle = svn_bridge::spawn(async move {
+            svn_core::svn::merge_preview(&workspace, &source, params, target.as_deref())
+                .await
+                .map_err(|e| e.to_string())
+        });
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if let Some(open) = this.merge_dialog.as_mut() {
+                    open.loading = false;
+                    match result {
+                        Ok(Ok(preview)) => open.preview = Some(preview),
+                        Ok(Err(error)) => open.error = Some(error),
+                        Err(error) => open.error = Some(error.to_string()),
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn apply_merge(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.merge_dialog.clone() else {
+            return;
+        };
+        let Some(workspace) = self.current_path.clone() else {
+            return;
+        };
+        let params = match self.merge_params(&dialog, cx) {
+            Ok(range) => range,
+            Err(error) => {
+                self.error = Some(error);
+                cx.notify();
+                return;
+            }
+        };
+        let source = relocate_url_input(dialog.source.read(cx).value().trim());
+        let target_input = dialog.target.read(cx).value().trim().to_string();
+        let target = if target_input.is_empty() {
+            None
+        } else {
+            Some(target_input)
+        };
+        self.merge_dialog = None;
+        let handle = svn_bridge::spawn(async move {
+            svn_core::svn::merge_apply(&workspace, &source, params, target.as_deref())
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.begin_task(TaskKind::Merge, &handle, cx);
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                if !this.finish_task(cx) {
+                    return;
+                }
+                match result {
+                    Ok(Ok(merged)) => {
+                        let lang = this.lang();
+                        if merged.has_conflicts {
+                            this.error = Some(format!(
+                                "{}（{} {}）",
+                                lang.pick(
+                                    "合并完成但存在冲突，请先在工作区解决",
+                                    "Merged with conflicts, resolve them in the workspace",
+                                ),
+                                merged.changes.len(),
+                                lang.pick("个文件受影响", "files affected")
+                            ));
+                            this.set_page(Page::Workspace, cx);
+                        } else {
+                            this.notice = Some(format!(
+                                "{}: {}（{}）",
+                                lang.pick("合并完成", "Merge complete"),
+                                merged.changes.len(),
+                                lang.pick("个文件待提交，尚未写入仓库", "files pending commit")
+                            ));
+                            this.set_page(Page::Commit, cx);
+                        }
+                        this.refresh_workspace(cx);
+                        this.load_incoming(cx);
+                    }
+                    Ok(Err(error)) => this.error = Some(error),
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// 导出选中项：系统保存对话框选一个不存在的新路径，后台执行 svn export。
     pub fn export_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(file)) =
@@ -4524,6 +5233,49 @@ impl AppView {
             )
             .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
             .child(
+                Button::new("toolbar-branch")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::GitBranch)
+                    .tooltip(lang.pick("创建分支/标签…", "Branch / Tag…"))
+                    .disabled(self.current_path.is_none() || self.busy)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_branch_dialog(BranchKind::Branch, window, cx)
+                    })),
+            )
+            .child(
+                Button::new("toolbar-switch")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Repeat)
+                    .tooltip(lang.pick("切换到分支…", "Switch to branch…"))
+                    .disabled(self.current_path.is_none() || self.busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_switch_dialog(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("toolbar-merge")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::GitMerge)
+                    .tooltip(lang.pick("合并…", "Merge…"))
+                    .disabled(self.current_path.is_none() || self.busy)
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.open_merge_dialog(window, cx)),
+                    ),
+            )
+            .child(
+                Button::new("toolbar-cleanup")
+                    .ghost()
+                    .small()
+                    .icon(gpui_kit::assets::IconName::Wrench)
+                    .tooltip(lang.pick("清理锁定（cleanup）", "Cleanup locked working copy"))
+                    .disabled(self.current_path.is_none() || self.busy)
+                    .on_click(cx.listener(|this, _, _, cx| this.run_cleanup(cx))),
+            )
+            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+            .child(
                 Button::new("toolbar-theme")
                     .ghost()
                     .small()
@@ -4889,6 +5641,25 @@ impl AppView {
             .items_center()
             .gap_3()
             .child(div().overflow_hidden().child(path));
+        // 状态栏直接展示工作副本对应的仓库 URL（含分支），点击复制。
+        if let Some(info) = self.info.clone() {
+            if !info.url.is_empty() {
+                let url = info.url;
+                bar = bar
+                    .child(div().w(px(1.)).h(px(14.)).bg(p.outline_variant))
+                    .child(
+                        div()
+                            .id("statusbar-url")
+                            .overflow_hidden()
+                            .cursor_pointer()
+                            .text_color(p.primary)
+                            .child(url.clone())
+                            .on_click(move |_, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(url.clone()));
+                            }),
+                    );
+            }
+        }
         if let Some(notice) = self.notice.clone() {
             bar = bar.child(div().text_color(p.success).child(notice));
         }
@@ -4972,6 +5743,12 @@ impl Render for AppView {
             Some(views::revert_review::render(self, cx, &p))
         } else if self.file_op.is_some() {
             Some(views::file_op::render(self, cx, &p))
+        } else if self.branch_dialog.is_some() {
+            Some(views::branches::render_branch(self, cx, &p))
+        } else if self.switch_dialog.is_some() {
+            Some(views::branches::render_switch(self, cx, &p))
+        } else if self.merge_dialog.is_some() {
+            Some(views::branches::render_merge(self, cx, &p))
         } else if self.remote_browse.is_some() {
             Some(views::remote_browse::render(self, cx, &p))
         } else if self.name_prompt.is_some() {
@@ -5009,6 +5786,10 @@ impl Render for AppView {
             .child(statusbar);
         if let Some(overlay) = overlay {
             root = root.child(overlay);
+        }
+        // 分支选择器叠加在 Switch/Merge 对话框之上。
+        if self.branch_picker.is_some() {
+            root = root.child(views::branches::render_branch_picker(self, cx, &p));
         }
         root
     }
@@ -5064,6 +5845,70 @@ pub struct FileOpDialog {
     pub versioned: bool,
 }
 
+/// 分支/标签浮层的目标类型，决定拼接到 /branches 还是 /tags。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchKind {
+    Branch,
+    Tag,
+}
+
+#[derive(Clone)]
+pub struct BranchDialog {
+    pub kind: BranchKind,
+    pub name: Entity<InputState>,
+    /// 源版本，空 = HEAD。
+    pub revision: Entity<InputState>,
+    pub message: Entity<InputState>,
+    /// 创建成功后是否把工作副本切换到新分支（标签不建议）。
+    pub switch_after: bool,
+    pub error: Option<String>,
+}
+
+#[derive(Clone)]
+pub struct SwitchDialog {
+    pub url: Entity<InputState>,
+    pub error: Option<String>,
+}
+
+/// 合并模式：分支全部可合并版本（IDEA 的 Merge all from branch）或版本区间。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MergeMode {
+    Branch,
+    Range,
+}
+
+#[derive(Clone)]
+pub struct MergeDialog {
+    pub source: Entity<InputState>,
+    pub mode: MergeMode,
+    pub from_rev: Entity<InputState>,
+    pub to_rev: Entity<InputState>,
+    /// 合并落点：工作副本内相对路径，空 = 根。
+    pub target: Entity<InputState>,
+    /// 分支模式下查询到的未合并修订区间。
+    pub eligible: Option<Vec<svn_core::svn::RevisionRange>>,
+    /// dry-run 预览结果，展示后允许应用。
+    pub preview: Option<svn_core::svn::MergeResult>,
+    pub error: Option<String>,
+    pub loading: bool,
+}
+
+/// 分支选择器的回填目标。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BranchPickerTarget {
+    Switch,
+    MergeSource,
+}
+
+/// 仓库标准布局的分支/标签列表浮层（对应 IDEA Switch 对话框里的分支下拉）。
+#[derive(Clone)]
+pub struct BranchPicker {
+    pub target: BranchPickerTarget,
+    pub entries: Vec<svn_core::svn::BranchEntry>,
+    pub error: Option<String>,
+    pub loading: bool,
+}
+
 /// 侧边栏文本浮层的目标：分组增改名、工作副本显示名。
 #[derive(Clone, Debug)]
 pub enum NamePromptTarget {
@@ -5079,12 +5924,78 @@ pub struct NamePrompt {
     pub error: Option<String>,
 }
 
+/// 更新页右栏上方清单显示的内容来源。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum UpdateFilesTab {
+    /// 选中待更新版本的变更路径。
+    Incoming,
+    /// 最近一次更新实际改动的文件。
+    Result,
+}
+
+/// 更新页要预览的一条差异：`svn diff` 的目标、版本区间与展示用路径。
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct UpdateDiffRequest {
+    /// 头部徽章与列表高亮用的修订号。
+    pub revision: u64,
+    /// 列表里展示的路径（仓库相对或工作副本相对）。
+    pub path: String,
+    /// 交给 `svn diff` 的目标：`^/...` 仓库路径或自带 peg 的 URL。
+    pub target: String,
+    pub old_rev: Option<u64>,
+    pub new_rev: Option<u64>,
+}
+
+/// 待更新版本的变更路径按修订本身比对（`-c`），新增与删除都能出差异。
+pub(crate) fn incoming_diff_request(revision: u64, path: &str) -> UpdateDiffRequest {
+    UpdateDiffRequest {
+        revision,
+        path: path.to_string(),
+        target: format!("^/{}", path.trim_start_matches('/')),
+        old_rev: Some(revision),
+        new_rev: None,
+    }
+}
+
+/// 更新结果里的文件按更新前后的 BASE 修订比对，目标 URL 自带 peg；
+/// 修订号缺失（更新后快照失败）时没有可比对的区间。
+pub(crate) fn updated_diff_request(file: &svn_core::svn::UpdatedFile) -> Option<UpdateDiffRequest> {
+    if file.new_revision == 0 {
+        return None;
+    }
+    Some(UpdateDiffRequest {
+        revision: file.new_revision,
+        path: file.path.clone(),
+        target: file.target.clone(),
+        old_rev: Some(file.old_revision),
+        new_rev: Some(file.new_revision),
+    })
+}
+
+/// 去掉 SVN 目标尾部的 `@修订号`，供 `svn cat` 这类自己追加 peg 的命令使用。
+pub(crate) fn strip_peg_revision(target: &str) -> &str {
+    match target.rsplit_once('@') {
+        Some((head, tail))
+            if !head.is_empty()
+                && !tail.is_empty()
+                && tail.bytes().all(|byte| byte.is_ascii_digit()) =>
+        {
+            head
+        }
+        _ => target,
+    }
+}
+
 /// 可取消的 SVN 长任务类型。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TaskKind {
     Checkout,
     Update,
     Commit,
+    Branch,
+    Switch,
+    Merge,
+    Cleanup,
 }
 
 impl TaskKind {
@@ -5093,6 +6004,10 @@ impl TaskKind {
             TaskKind::Checkout => lang.pick("检出", "Checkout"),
             TaskKind::Update => lang.pick("更新", "Update"),
             TaskKind::Commit => lang.pick("提交", "Commit"),
+            TaskKind::Branch => lang.pick("创建分支/标签", "Create branch/tag"),
+            TaskKind::Switch => lang.pick("切换分支", "Switch"),
+            TaskKind::Merge => lang.pick("合并", "Merge"),
+            TaskKind::Cleanup => lang.pick("清理", "Cleanup"),
         }
     }
 }
@@ -5157,6 +6072,27 @@ pub(crate) fn valid_relocate_url(input: &str) -> bool {
     ["http://", "https://", "svn://", "svn+ssh://", "file://"]
         .iter()
         .any(|prefix| value.starts_with(prefix))
+}
+
+/// 拼出 `<仓库根>/branches|tags/<名称>` 目标 URL；名称含路径分隔、`@`（peg
+/// 歧义）或空白时返回 None。
+pub(crate) fn branch_target_url(root: &str, kind: BranchKind, name: &str) -> Option<String> {
+    let name = name.trim();
+    let segment = match kind {
+        BranchKind::Branch => "branches",
+        BranchKind::Tag => "tags",
+    };
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('@')
+        || name.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(format!("{}/{segment}/{name}", root.trim_end_matches('/')))
 }
 
 /// 重定位输入：本机绝对路径补成 SVN 可用的 file:// URL，其余原样返回。
@@ -5258,12 +6194,90 @@ fn default_log_date_range() -> (jiff::civil::Date, jiff::civil::Date) {
 #[cfg(test)]
 mod tests {
     use super::{
-        move_destination, normalize_log_page_size, parse_positive_revision, parse_proxy_port,
-        proxy_mode_from_cfg, relative_workspace_path, relocate_url_input, resolve_theme_mode,
-        store_relative_path, strip_svn_property_sections, theme_appearance_preference,
-        valid_move_destination, valid_relocate_url, ThemeMode, WindowAppearance,
-        DEFAULT_LOG_PAGE_SIZE, LOG_PAGE_SIZES,
+        branch_target_url, incoming_diff_request, move_destination, normalize_log_page_size,
+        parse_positive_revision, parse_proxy_port, proxy_mode_from_cfg, relative_workspace_path,
+        relocate_url_input, resolve_theme_mode, store_relative_path, strip_peg_revision,
+        strip_svn_property_sections, theme_appearance_preference, updated_diff_request,
+        valid_move_destination, valid_relocate_url, BranchKind, ThemeMode, UpdateFilesTab,
+        WindowAppearance, DEFAULT_LOG_PAGE_SIZE, LOG_PAGE_SIZES,
     };
+
+    #[test]
+    fn incoming_diff_requests_compare_the_revision_itself() {
+        let request = incoming_diff_request(7, "/trunk/src/a.txt");
+        assert_eq!(request.revision, 7);
+        assert_eq!(request.path, "/trunk/src/a.txt");
+        assert_eq!(request.target, "^/trunk/src/a.txt");
+        assert_eq!((request.old_rev, request.new_rev), (Some(7), None));
+        // 仓库路径已带前导斜杠时不重复拼接。
+        assert_eq!(incoming_diff_request(3, "docs/b.md").target, "^/docs/b.md");
+    }
+
+    #[test]
+    fn updated_diff_requests_reuse_the_pegged_target() {
+        let file = svn_core::svn::UpdatedFile {
+            directory: false,
+            path: "src/a.txt".into(),
+            action: "M".into(),
+            old_revision: 2,
+            new_revision: 3,
+            target: "file:///repo/src/a.txt@3".into(),
+        };
+        let request = updated_diff_request(&file).unwrap();
+        assert_eq!(request.revision, 3);
+        assert_eq!(request.target, "file:///repo/src/a.txt@3");
+        assert_eq!((request.old_rev, request.new_rev), (Some(2), Some(3)));
+        // 快照失败时两条修订都是 0，没有可比对的区间。
+        let unknown = svn_core::svn::UpdatedFile {
+            new_revision: 0,
+            ..file
+        };
+        assert!(updated_diff_request(&unknown).is_none());
+    }
+
+    #[test]
+    fn peg_revisions_are_only_stripped_when_numeric() {
+        assert_eq!(strip_peg_revision("file:///r/a.txt@3"), "file:///r/a.txt");
+        assert_eq!(strip_peg_revision("^/trunk/a.txt"), "^/trunk/a.txt");
+        assert_eq!(strip_peg_revision("file:///r/a@b.txt"), "file:///r/a@b.txt");
+        assert_eq!(strip_peg_revision("file:///r/a@"), "file:///r/a@");
+    }
+
+    #[test]
+    fn update_files_tab_switches_between_the_two_lists() {
+        assert_ne!(UpdateFilesTab::Incoming, UpdateFilesTab::Result);
+    }
+
+    #[test]
+    fn branch_target_urls_follow_repository_layout() {
+        assert_eq!(
+            branch_target_url("https://h/svn/repo/", BranchKind::Branch, "feature-x"),
+            Some("https://h/svn/repo/branches/feature-x".to_string())
+        );
+        assert_eq!(
+            branch_target_url("https://h/svn/repo", BranchKind::Tag, "v1.0"),
+            Some("https://h/svn/repo/tags/v1.0".to_string())
+        );
+        for name in [
+            "",
+            "  ",
+            "a/b",
+            "a\\b",
+            "r@rev",
+            "..",
+            ".",
+            "two words",
+            "中文 名",
+        ] {
+            assert_eq!(
+                branch_target_url("https://h/repo", BranchKind::Branch, name),
+                None,
+                "{name:?}"
+            );
+        }
+        // 中文单段名称合法。
+        assert!(branch_target_url("https://h/repo", BranchKind::Branch, "登录功能").is_some());
+    }
 
     #[test]
     fn svn_style_diffs_parse_for_the_experimental_view() {
@@ -5909,7 +6923,7 @@ fn counts(statuses: &[svn_core::SvnStatus]) -> (usize, usize, usize, usize) {
 }
 
 /// 外部比对工具的临时目录：按场景分子目录，顺带清理一天前的历史残留。
-fn external_diff_dir(scenario: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn external_diff_dir(scenario: &str) -> Result<std::path::PathBuf, String> {
     let root = std::env::temp_dir().join("GpuiSVN-external-diff");
     if let Ok(entries) = std::fs::read_dir(&root) {
         let cutoff = std::time::SystemTime::now() - std::time::Duration::from_secs(24 * 60 * 60);
@@ -5930,11 +6944,11 @@ fn external_diff_dir(scenario: &str) -> Result<std::path::PathBuf, String> {
 }
 
 /// 把一侧内容写入 `<dir>/<slot>/<name>`，保留原文件名让工具能命中语法高亮。
-fn write_diff_side(
+pub(crate) fn write_diff_side(
     dir: &std::path::Path,
     slot: &str,
     name: &str,
-    content: &str,
+    content: impl AsRef<[u8]>,
 ) -> Result<std::path::PathBuf, String> {
     let slot_dir = dir.join(slot);
     std::fs::create_dir_all(&slot_dir).map_err(|e| format!("无法创建临时目录：{e}"))?;
@@ -5944,7 +6958,7 @@ fn write_diff_side(
 }
 
 /// 从 SVN 目标（相对路径、`^/...` 仓库路径或 URL）取出展示用的文件名。
-fn diff_display_name(target: &str) -> String {
+pub(crate) fn diff_display_name(target: &str) -> String {
     let trimmed = target.trim_end_matches('/').trim_end_matches('@');
     let last = trimmed
         .rsplit(['/', '\\'])

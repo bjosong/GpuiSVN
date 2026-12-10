@@ -1,4 +1,5 @@
 pub mod blame;
+pub mod branches;
 pub mod checkout;
 pub mod commit;
 pub mod confirm;

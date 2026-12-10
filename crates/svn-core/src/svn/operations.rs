@@ -1151,6 +1151,66 @@ pub async fn cat(workspace: &str, file: &str, revision: &str) -> Result<String, 
     execute_svn(&args_refs, Some(workspace)).await
 }
 
+/// 去掉目标末尾的 peg 修订号：`cat`/`export` 会自己追加 `@修订号`，目标上再带 peg
+/// 会被 SVN 解析成路径的一部分（`url@3@5` 里的节点名是 `url@3`）。
+pub(super) fn strip_peg_revision(file: &str) -> &str {
+    let Some((base, suffix)) = file.rsplit_once('@') else {
+        return file;
+    };
+    if base.is_empty() || suffix.is_empty() || !suffix.bytes().all(|byte| byte.is_ascii_digit()) {
+        return file;
+    }
+    base
+}
+
+/// 读取指定修订下文件的原始字节，供图片预览使用。`cat` 会把输出按文本解码，
+/// 二进制内容会损坏，因此这里用 `svn export` 落到临时文件再读回。
+pub async fn cat_bytes(workspace: &str, file: &str, revision: &str) -> Result<Vec<u8>, SvnError> {
+    let valid = revision == "BASE"
+        || (!revision.is_empty() && revision.bytes().all(|byte| byte.is_ascii_digit()));
+    if !valid {
+        return Err(SvnError::InvalidArguments(
+            "修订号必须是 BASE 或纯数字".to_string(),
+        ));
+    }
+    let diff_file = normalize_workspace_diff_file(workspace, file)?;
+    // 目标可能自带 peg（更新结果里的 URL），先剥掉再由本函数追加。
+    let diff_file = strip_peg_revision(&diff_file).to_string();
+    static SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let directory = std::env::temp_dir().join(format!(
+        "gpuisvn-cat-bytes-{}-{sequence}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&directory)
+        .map_err(|e| SvnError::CommandFailed(format!("无法创建临时目录：{}", e)))?;
+    let destination = directory.join("file");
+    let mut args = vec![
+        "export".to_string(),
+        "-r".to_string(),
+        revision.to_string(),
+        "--force".to_string(),
+    ];
+    let target = if revision == "BASE" {
+        diff_file
+    } else {
+        format!("{diff_file}@{revision}")
+    };
+    append_targets(
+        &mut args,
+        &[target, destination.to_string_lossy().to_string()],
+    );
+    let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
+    let result = async {
+        execute_svn(&args_refs, Some(workspace)).await?;
+        fs::read(&destination)
+            .map_err(|e| SvnError::CommandFailed(format!("无法读取导出结果：{}", e)))
+    }
+    .await;
+    let _ = fs::remove_dir_all(&directory);
+    result
+}
+
 pub(super) async fn diff_with_text_override(
     workspace: &str,
     file: &str,
@@ -1699,22 +1759,6 @@ pub async fn cleanup(path: &str) -> Result<String, SvnError> {
 pub async fn switch_cmd(path: &str, url: &str) -> Result<String, SvnError> {
     let args = vec!["switch", url];
     execute_svn(&args, Some(path)).await
-}
-
-pub async fn merge(
-    path: &str,
-    source: &str,
-    rev_start: u64,
-    rev_end: u64,
-) -> Result<String, SvnError> {
-    let args = vec![
-        "merge".to_string(),
-        "-r".to_string(),
-        format!("{}:{}", rev_start, rev_end),
-        source.to_string(),
-    ];
-    let args_refs: Vec<&str> = args.iter().map(|s| s.as_str()).collect();
-    execute_svn(&args_refs, Some(path)).await
 }
 
 #[cfg(test)]

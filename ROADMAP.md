@@ -11,7 +11,7 @@ English | [简体中文](ROADMAP.zh-CN.md)
 ## Medium term
 
 - Add credential and certificate interactions instead of relying only on `--non-interactive`.
-- Provide visual navigation for branches, tags, and merge history.
+- Provide visual navigation for the branch tree and merge history (`svn:mergeinfo`).
 - Support pre-commit checks and configurable ignore rules.
 - Add keyboard shortcuts and a command palette.
 

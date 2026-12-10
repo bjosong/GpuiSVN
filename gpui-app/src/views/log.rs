@@ -583,7 +583,7 @@ fn log_detail(
         });
     }
 
-    let diff = log_diff_pane(this, cx, p);
+    let diff = log_diff_pane(this, window, cx, p);
     let split = this.log_detail_split.clone();
 
     v_resizable("log-detail-split")
@@ -599,7 +599,12 @@ fn log_detail(
 
 /// Text diff of the changed path picked in the selected revision, compared
 /// across the revision itself so deleted files are covered too.
-fn log_diff_pane(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette) -> AnyElement {
+fn log_diff_pane(
+    this: &mut AppView,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+    p: &Palette,
+) -> AnyElement {
     let lang = this.lang();
     let mut header = h_flex()
         .h(px(34.))
@@ -680,6 +685,8 @@ fn log_diff_pane(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette) -> 
         .size_full()
         .p_2()
         .font_family("Menlo");
+    // 实验性 Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
+    let mut diff_owns_scrollbar = false;
 
     if this.log_diff_request.is_none() {
         body = body.child(div().p_3().text_sm().text_color(p.muted).child(lang.pick(
@@ -716,6 +723,19 @@ fn log_diff_pane(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette) -> 
                 .text_color(p.error)
                 .child(SharedString::from(error.clone())),
         );
+    } else if this.log_diff_binary {
+        body = body.child(div().p_3().text_sm().text_color(p.muted).child(lang.pick(
+            "二进制文件不提供文本对比，可用右上角「外部比对」查看。",
+            "Binary files have no textual diff; use \u{201c}Compare\u{201d} to inspect them externally.",
+        )));
+    } else if let Some(image) = this.log_diff_image.clone() {
+        body = body.child(
+            div().flex_1().min_h(px(0.)).p_3().child(
+                img(ImageSource::Image(image))
+                    .size_full()
+                    .object_fit(ObjectFit::Contain),
+            ),
+        );
     } else if let Some(diff) = &this.log_diff {
         if diff.truncated {
             body = body.child(
@@ -731,14 +751,19 @@ fn log_diff_pane(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette) -> 
                 "No textual diff (binary file or property-only change).",
             )));
         } else if let Some(state) = this.log_diff_state.clone() {
+            diff_owns_scrollbar = true;
             body = body.child(Diff::new(&state).flex_1().min_h(px(0.)));
         } else {
             let count = diff.line_offsets.len();
+            let content_width =
+                super::workspace::diff_content_width(&diff.diff, &diff.line_offsets, window);
             body = body.child(super::workspace::virtual_diff_list(
                 "log-diff-lines",
                 count,
                 AppView::log_diff_line,
                 &scroll,
+                &this.log_diff_h_scroll,
+                content_width,
                 *p,
                 cx,
             ));
@@ -750,14 +775,17 @@ fn log_diff_pane(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette) -> 
         .min_w(px(0.))
         .bg(p.surface_lowest)
         .child(header)
-        .child(
-            div().relative().flex_1().min_h(px(0.)).child(body).child(
-                div().absolute().inset_0().child(
-                    Scrollbar::new(&scroll)
-                        .axis(ScrollbarAxis::Vertical)
-                        .viewport_from_layout(),
-                ),
-            ),
-        )
+        .child(div().relative().flex_1().min_h(px(0.)).child(body).when(
+            !diff_owns_scrollbar,
+            |this| {
+                this.child(
+                    div().absolute().inset_0().child(
+                        Scrollbar::new(&scroll)
+                            .axis(ScrollbarAxis::Vertical)
+                            .viewport_from_layout(),
+                    ),
+                )
+            },
+        ))
         .into_any_element()
 }

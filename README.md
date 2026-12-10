@@ -23,12 +23,13 @@ Current stable version: **1.6.0**. See the [release notes](docs/releases/v1.6.0.
 - **Checkout and update:** Check out a repository by URL and local folder, inspect incoming revisions before updating, and review which files the update changed.
 - **Conflict resolution:** Review text, property, and tree conflicts. Merge text blocks one by one, take the whole local or repository version, or edit the merged result in the app.
 - **Local stashes:** Save a modified file as a patch, or snapshot unversioned files, then restore or delete the record later.
+- **Branching and merging:** Create branches and tags (optionally switching to the new branch), switch to a branch URL, and merge a revision range or a branch's unmerged revisions with a preview before applying.
 - **Properties and blame:** Search the project tree, inspect file metadata, add or delete SVN properties, and read line-by-line blame with revision and author.
 - **Authentication:** Enter SVN credentials in the app and remember legacy TLS and certificate exceptions per server.
 
 ## Comparison with Cornerstone
 
-GpuiSVN focuses on working-copy review, selective commits, and keeping unfinished changes. Branch merging and image comparison require other SVN tools.
+GpuiSVN focuses on working-copy review, selective commits, and keeping unfinished changes. Image comparison and deleting branches or tags still require other SVN tools.
 
 | Capability | GpuiSVN today | Cornerstone 4 official description |
 | --- | --- | --- |
@@ -37,13 +38,13 @@ GpuiSVN focuses on working-copy review, selective commits, and keeping unfinishe
 | Text and images | Text diffs only | Text and image comparison |
 | History | Commit log with changed paths, line blame | Log, Timeline, line annotations |
 | Save unfinished changes | Whole-file stashes and unversioned snapshots | Shelving, Checkpointing |
-| Branch merging | No Merge UI yet | Multiple merge strategies and change previews |
+| Branch merging | Branch/tag creation, Switch, merge by revision range or unmerged branch revisions, with preview | Multiple merge strategies and change previews |
 
 Sources: [Cornerstone features](https://cornerstone.assembla.com/) and its [Shelving / Checkpointing guide](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html), checked on 2026-10-17. This compares official documentation with the current GpuiSVN source; it is not a performance benchmark between the two clients.
 
 GpuiSVN does not compare image revisions. Local stashes store patches and unversioned file content in the application; they do not interoperate with native SVN shelves or provide Cornerstone-style versioned checkpoints.
 
-Switch and general-purpose Merge still require another SVN client or the command line, then a refresh in GpuiSVN.
+Switch and Merge now have in-app dialogs; deleting branches or tags and visualizing `svn:mergeinfo` still require the command line or another client.
 
 ## Installation
 

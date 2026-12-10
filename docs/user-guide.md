@@ -17,6 +17,7 @@ Applies to the current source. Updated: 2026-11-26.
 - [Diffs](#diffs)
 - [Conflicts](#conflicts)
 - [Stashes](#stashes)
+- [Branching and merging](#branching-and-merging)
 - [Properties](#properties)
 - [Log and blame](#log-and-blame)
 - [Settings](#settings)
@@ -123,6 +124,16 @@ Stashes are stored in local application data, keyed by workspace path. They are 
 
 The Stash page lists Working copy stashes and Unversioned snapshots separately. Apply restores the content; Delete stash or Delete snapshot removes the record. Records use fixed labels, and only whole files are stashed.
 
+## Branching and merging
+
+The toolbar offers Branch / Tag…, Switch to branch… and Merge…, each opening as a dialog overlay instead of a dedicated page.
+
+- **Create branch / tag**: enter a name (it must not contain `/`, `\`, `@` or whitespace); the target preview line shows the `branches/` or `tags/` path that will be created. The source revision may stay empty for HEAD, and a log message is required. When creating a branch you can tick "Switch working copy to the new branch"; the switch then lists the changed files.
+- **Switch**: enter the target branch URL (an absolute local path also works for file:// repositories) and run svn switch; the result lists the changed files.
+- **Merge**: "All eligible from branch" derives unmerged revision ranges from the source's `svn:mergeinfo` and merge history; "Range of revisions" takes explicit start and end revisions. Always run Preview (dry-run) first to see which files would change, then Apply. Merge results stay uncommitted in the working copy; resolve any conflicts on the Conflicts page before committing.
+
+Deleting branches or tags (`svn rm` on a URL) still requires the command line or another client.
+
 ## Properties
 
 The Properties page shows a project tree and a recursive search box. Selecting a file or directory displays:
@@ -157,6 +168,18 @@ The Blame page accepts a workspace-relative path and lists the revision, author,
 | Next conflict block | ⌥↓ |
 | Toggle conflict editor | ⌥E |
 | Apply conflict resolution | ⌘Enter (macOS), Ctrl+Enter (Windows/Linux) |
+| Open Settings | ⌘, (macOS menu bar) |
+| Minimize window | ⌘M (macOS menu bar) |
+| Toggle full screen | ⌃⌘F (macOS menu bar) |
+| Hide the app | ⌘H (macOS menu bar) |
+| Hide other apps | ⌥⌘H (macOS menu bar) |
+| Quit the app | ⌘Q (macOS menu bar) |
+
+On macOS the menu bar also carries the standard Edit menu (Undo, Redo, Cut, Copy, Paste, Select
+All); items are greyed out while no text field has focus.
+
+Closing the window quits the app on every platform, since the main window has no way to be reopened;
+wait for or cancel a running commit, update or checkout first.
 
 ## Troubleshooting
 
@@ -172,9 +195,8 @@ The Blame page accepts a workspace-relative path and lists the revision, author,
 
 ## Feature boundaries
 
-- Switch and general-purpose Merge have no dedicated interface; use another SVN client or the CLI.
+- Merging has no `svn:mergeinfo` visualization or automatic tree-conflict handling; deleting branches or tags requires the CLI or another client.
 - Images are not previewed or compared.
 - File history and revision diff viewers are not provided; the Log page lists revisions and changed paths.
-- Export, restore to a revision, rename/move, and repository relocation are not available in the client.
 - Stashes cover whole files only; individual text hunks are not selectable.
 - File filter rules are stored but do not hide or exclude files.

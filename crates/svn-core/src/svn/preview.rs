@@ -1,8 +1,8 @@
 use super::executor::SvnError;
 use super::operations::DiffDisplay;
 use super::operations::{
-    diff_for_display, normalize_workspace_diff_file, resolve_workspace_file_path,
-    BINARY_TYPE_MARKER,
+    cat_bytes, diff_for_display, normalize_workspace_diff_file, resolve_workspace_file_path,
+    strip_peg_revision, BINARY_TYPE_MARKER,
 };
 use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::Serialize;
@@ -27,7 +27,8 @@ pub fn decode_image_data(url: &str) -> Option<(&str, Vec<u8>)> {
 }
 
 fn image_mime(file: &str) -> Option<&'static str> {
-    match Path::new(file)
+    // 目标可能带 `url@3` 这类 peg 后缀，判断类型时只看文件名本身。
+    match Path::new(strip_peg_revision(file))
         .extension()?
         .to_str()?
         .to_ascii_lowercase()
@@ -46,7 +47,7 @@ fn image_mime(file: &str) -> Option<&'static str> {
 }
 
 fn binary_extension(file: &str) -> bool {
-    let extension = Path::new(file)
+    let extension = Path::new(strip_peg_revision(file))
         .extension()
         .and_then(|value| value.to_str())
         .unwrap_or("")
@@ -65,6 +66,10 @@ fn binary_extension(file: &str) -> bool {
             | "pdf"
             | "rtf"
             | "zip"
+            | "jar"
+            | "war"
+            | "ear"
+            | "class"
             | "gz"
             | "7z"
             | "rar"
@@ -172,7 +177,24 @@ pub async fn file_preview(
             Err(error) => return Err(SvnError::CommandFailed(error.to_string())),
         }
     }
-    if binary_extension(&file) || image_mime(&file).is_some() {
+    if let Some(mime) = image_mime(&file) {
+        // 历史修订的内容不在工作副本里，导出对应修订的原始字节再交给 UI。
+        // 新增路径只有新版本、删除路径只有旧版本，所以两个修订各试一次。
+        for revision in [new_revision, old_revision] {
+            if revision == 0 {
+                continue;
+            }
+            if let Ok(bytes) = cat_bytes(workspace, &file, &revision.to_string()).await {
+                preview.preview_kind = "image";
+                preview.image_data = Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)));
+                return Ok(preview);
+            }
+        }
+        // 两个修订都取不到（目录、仅属性变更等）时退回不支持提示。
+        preview.preview_kind = "binary";
+        return Ok(preview);
+    }
+    if binary_extension(&file) {
         preview.preview_kind = "binary";
         return Ok(preview);
     }
@@ -346,5 +368,123 @@ mod tests {
             assert!(!historical.can_open);
         });
         fs::remove_dir_all(root).unwrap();
+    }
+
+    /// 修订版图片走原始字节预览，归档类文件不再算文本差异。
+    #[test]
+    fn previews_revision_images_and_skips_binary_archives() {
+        use std::process::Command;
+        if Command::new("svn").arg("--version").output().is_err()
+            || Command::new("svnadmin").arg("--version").output().is_err()
+        {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!(
+            "gpuisvn-revision-preview-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let run = |args: &[&str]| {
+            let output = Command::new("svn")
+                .args(args)
+                .current_dir(&root)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        };
+        Command::new("svnadmin")
+            .args(["create", "repo"])
+            .current_dir(&root)
+            .output()
+            .unwrap();
+        let url = format!(
+            "file:///{}",
+            root.join("repo")
+                .to_string_lossy()
+                .replace('\\', "/")
+                .trim_start_matches('/')
+        );
+        run(&["checkout", &url, "wc"]);
+        let png_v1: &[u8] = b"\x89PNG\r\n\x1a\n fake v1 ";
+        let png_v2: &[u8] = b"\x89PNG\r\n\x1a\n fake v2 with more bytes";
+        let jar_v1: &[u8] = b"PK\x03\x04 jar one";
+        let jar_v2: &[u8] = b"PK\x03\x04 jar two bytes";
+        fs::write(root.join("wc/logo.png"), png_v1).unwrap();
+        fs::write(root.join("wc/app.jar"), jar_v1).unwrap();
+        run(&["add", "wc/logo.png", "wc/app.jar"]);
+        run(&["commit", "wc", "-m", "v1"]);
+        fs::write(root.join("wc/logo.png"), png_v2).unwrap();
+        fs::write(root.join("wc/app.jar"), jar_v2).unwrap();
+        run(&["commit", "wc", "-m", "v2"]);
+
+        let workspace = root.join("wc");
+        let workspace = workspace.to_str().unwrap();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.block_on(async {
+            let image = file_preview(workspace, "logo.png", Some(1), Some(2))
+                .await
+                .unwrap();
+            assert_eq!(image.preview_kind, "image");
+            let (mime, bytes) = decode_image_data(image.image_data.as_deref().unwrap()).unwrap();
+            assert_eq!(mime, "image/png");
+            assert_eq!(bytes, png_v2);
+
+            let archive = file_preview(workspace, "app.jar", Some(1), Some(2))
+                .await
+                .unwrap();
+            assert_eq!(archive.preview_kind, "binary");
+            assert!(archive.result.diff.is_empty());
+
+            // 日志页用仓库相对目标（`^/…`），分类与取字节都要同样成立。
+            let rooted = file_preview(workspace, "^/logo.png", Some(1), Some(2))
+                .await
+                .unwrap();
+            assert_eq!(rooted.preview_kind, "image");
+            assert_eq!(
+                decode_image_data(rooted.image_data.as_deref().unwrap())
+                    .unwrap()
+                    .1,
+                png_v2
+            );
+            let rooted_archive = file_preview(workspace, "^/app.jar", Some(1), Some(2))
+                .await
+                .unwrap();
+            assert_eq!(rooted_archive.preview_kind, "binary");
+            assert!(rooted_archive.result.diff.is_empty());
+
+            // 删除提交的图片取不到本次修订，回退到上一个修订的内容。
+            run(&["delete", "wc/logo.png"]);
+            run(&["commit", "wc", "-m", "v3"]);
+            let deleted = file_preview(workspace, "^/logo.png", Some(3), None)
+                .await
+                .unwrap();
+            assert_eq!(deleted.preview_kind, "image");
+            assert_eq!(
+                decode_image_data(deleted.image_data.as_deref().unwrap())
+                    .unwrap()
+                    .1,
+                png_v2
+            );
+
+            // 原始字节不被文本解码破坏；目标自带 peg 时也不会拼成双 peg。
+            let raw = cat_bytes(workspace, "app.jar", "1").await.unwrap();
+            assert_eq!(raw, jar_v1);
+            let pegged = cat_bytes(workspace, &format!("{url}/app.jar@1"), "2")
+                .await
+                .unwrap();
+            assert_eq!(pegged, jar_v2);
+        });
+        let _ = fs::remove_dir_all(root);
     }
 }
