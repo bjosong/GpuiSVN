@@ -63,7 +63,7 @@ const TYPE_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// 分支/切换/合并入口图标：同样不在 gpui-kit 默认集内，需随应用打包。
+/// 分支/切换/合并/清理入口图标：同样不在 gpui-kit 默认集内，需随应用打包。
 const ACTION_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/git-branch.svg",
@@ -81,6 +81,10 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/arrow-right-left.svg",
         include_bytes!("../assets/icons/arrow-right-left.svg"),
+    ),
+    (
+        "icons/wrench.svg",
+        include_bytes!("../assets/icons/wrench.svg"),
     ),
 ];
 
@@ -222,6 +226,7 @@ mod asset_tests {
             "icons/repeat.svg",
             "icons/tag.svg",
             "icons/arrow-right-left.svg",
+            "icons/wrench.svg",
         ] {
             let bytes = assets.load(path).unwrap().unwrap();
             assert!(bytes.starts_with(b"<svg"), "{path}");
