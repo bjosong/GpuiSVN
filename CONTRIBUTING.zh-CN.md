@@ -28,7 +28,7 @@ Codex 等代码代理应先阅读 [AGENTS.md](AGENTS.md)，其中记录了回答
 
 5. 在 Pull Request 中说明用户可见行为、风险和验证方式。
 
-完整 SVN 集成测试需要同时提供 `svn` 和 `svnadmin`；缺少工具时部分 Rust 用例会提前返回。原生 USN 测试还依赖 NTFS 卷读取权限，不能只凭测试显示通过就认定该路径已验证。
+完整 SVN 集成测试需要同时提供 `svn` 和 `svnadmin`；SVN→Git 迁移相关用例还额外依赖本机 `git`，因为它们要喂给 `git fast-import` 并校验生成的仓库。缺少工具时部分 Rust 用例会提前返回。原生 USN 测试还依赖 NTFS 卷读取权限，不能只凭测试显示通过就认定该路径已验证。
 
 性能测量记录见 [性能优化记录](docs/performance-optimization.zh-CN.md)。发布步骤、版本校验及失败重跑见 [发布流程](docs/releasing.zh-CN.md)。
 

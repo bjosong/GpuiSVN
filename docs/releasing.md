@@ -9,8 +9,8 @@ The release pipeline publishes the native **GPUI** client.
    `docs/releases/vX.Y.Z.zh-CN.md`.
 3. Bump the version to `X.Y.Z` in both `gpui-app/Cargo.toml` and
    `crates/svn-core/Cargo.toml`.
-
-4. Review the diff and run the local checks:
+4. Point the stable-version line in `README.md` and `README.cn.md` at the new release notes.
+5. Review the diff and run the local checks:
 
    ```sh
    cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
@@ -19,9 +19,10 @@ The release pipeline publishes the native **GPUI** client.
    cargo test --manifest-path gpui-app/Cargo.toml
    ```
 
-   Both `svn` and `svnadmin` must be available so the integration tests run.
+   Both `svn` and `svnadmin` must be available so the integration tests run, plus `git` for the
+   SVN→Git migration tests.
 
-5. Commit and push to `main`.
+6. Commit and push to `main`.
 
 ## 2. Build a draft
 

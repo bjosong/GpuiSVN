@@ -94,7 +94,9 @@ pub fn cli_flag_output(flag: &str) -> Option<String> {
         "-V" | "--version" => Some(format!("GpuiSVN {}", env!("CARGO_PKG_VERSION"))),
         "-h" | "--help" => Some(
             "用法: gpuisvn [工作副本目录]\nUsage: gpuisvn [working-copy directory]\n\n\
-             不带参数时打开上次的工作副本；带一个目录参数则直接打开该 SVN 工作副本。"
+             不带参数时打开上次的工作副本；带一个目录参数则直接打开该 SVN 工作副本。\n\
+             迁移到 Git: gpuisvn --migrate-to-git <目标目录> [--source=<副本或URL>] \
+             [--history=full|from:N|snapshot] [--trunk-name=main] [--email-domain=<域>] [--resume]"
                 .to_string(),
         ),
         _ => None,

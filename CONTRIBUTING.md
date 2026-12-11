@@ -28,7 +28,7 @@ Coding agents must read [AGENTS.md](AGENTS.md), which records the reply-language
 
 5. Describe user-visible behavior, risks, and validation in the pull request.
 
-Complete SVN integration tests require both `svn` and `svnadmin`; some Rust tests return early when either tool is unavailable. Native USN tests also require permission to read an NTFS volume. A passing test run alone does not establish that this path was exercised.
+Complete SVN integration tests require both `svn` and `svnadmin`; the SVN→Git migration tests additionally require a local `git`, because they feed `git fast-import` and verify the resulting repository. Some Rust tests return early when a tool is unavailable. Native USN tests also require permission to read an NTFS volume. A passing test run alone does not establish that this path was exercised.
 
 Performance measurements live in the [performance optimization record](docs/performance-optimization.md). See the [release workflow](docs/releasing.md) for releases, version validation, and retries.
 

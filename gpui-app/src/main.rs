@@ -4,6 +4,7 @@ mod conflict;
 mod connection;
 mod i18n;
 mod menu;
+mod migrate;
 mod model;
 mod remote;
 mod stash;
@@ -63,7 +64,7 @@ const TYPE_ICONS: &[(&str, &[u8])] = &[
     ),
 ];
 
-/// 分支/切换/合并/清理入口图标：同样不在 gpui-kit 默认集内，需随应用打包。
+/// 分支/切换/合并/清理/迁移入口图标：同样不在 gpui-kit 默认集内，需随应用打包。
 const ACTION_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/git-branch.svg",
@@ -85,6 +86,10 @@ const ACTION_ICONS: &[(&str, &[u8])] = &[
     (
         "icons/wrench.svg",
         include_bytes!("../assets/icons/wrench.svg"),
+    ),
+    (
+        "icons/folder-git.svg",
+        include_bytes!("../assets/icons/folder-git.svg"),
     ),
 ];
 
@@ -135,14 +140,30 @@ fn launch_workspace_arg() -> Option<String> {
 }
 
 fn main() {
+    let cli_args: Vec<String> = std::env::args().skip(1).collect();
     // 内置 CLI 标志：--version / --help 打印后直接退出，不拉起窗口。
-    if let Some(flag) = std::env::args().skip(1).find(|arg| arg.starts_with('-')) {
-        if let Some(text) = update::cli_flag_output(&flag) {
+    if let Some(flag) = cli_args.iter().find(|arg| arg.starts_with('-')) {
+        if let Some(text) = update::cli_flag_output(flag) {
             println!("{text}");
             return;
         }
     }
     let mut cfg = config::Config::load();
+    // `--migrate-to-git` 是纯命令行迁移，跑完即退出，与图形界面互斥。
+    if let Some(parsed) = migrate::parse_cli(&cli_args) {
+        let code = match parsed {
+            Ok(options) => migrate::run(options, cfg.last_workspace.as_deref()),
+            Err(message) => {
+                eprintln!("{message}");
+                eprintln!(
+                    "用法: gpuisvn --migrate-to-git <目标git目录> [--source=<工作副本或仓库URL>] \
+                     [--history=full|from:N|snapshot] [--trunk-name=main] [--email-domain=example.com] [--resume]"
+                );
+                2
+            }
+        };
+        std::process::exit(code);
+    }
     if let Some(path) = launch_workspace_arg() {
         cfg.last_workspace = Some(path);
     }
@@ -181,15 +202,19 @@ fn main() {
             ]);
 
             let bounds = Bounds::centered(None, size(px(1440.), px(900.)), cx);
+            // 顶栏由应用自绘：macOS 隐藏系统标题栏、把红绿灯嵌进 56px 工具栏（y = (56 - 14) / 2）；
+            // Windows 靠 appears_transparent 去掉系统标题栏并改用组件绘制的窗口按钮；
+            // Linux 请求客户端装饰，WM 不支持时会自动退回服务端装饰（不重复画按钮）。
             let options = WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(1024.), px(680.))),
+                window_decorations: Some(WindowDecorations::Client),
                 titlebar: Some(TitlebarOptions {
                     title: Some("GpuiSVN".into()),
-                    appears_transparent: false,
-                    traffic_light_position: None,
+                    traffic_light_position: Some(point(px(18.), px(21.))),
+                    ..component::TitleBar::title_bar_options()
                 }),
-                ..Default::default()
+                ..component::TitleBar::window_options()
             };
 
             // `cfg` 会被窗口闭包接管，菜单文案的语言先取出来。

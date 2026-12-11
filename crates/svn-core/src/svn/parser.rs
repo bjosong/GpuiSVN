@@ -123,6 +123,9 @@ pub fn parse_log_xml(xml: &str) -> Result<Vec<SvnLogEntry>, SvnError> {
     let mut changed_paths: Vec<SvnLogPath> = Vec::new();
     let mut path_action = String::new();
     let mut path_directory = false;
+    let mut path_value = String::new();
+    let mut path_copy_from = String::new();
+    let mut path_copy_from_rev: u64 = 0;
 
     loop {
         match reader.read_event_into(&mut buf) {
@@ -142,6 +145,9 @@ pub fn parse_log_xml(xml: &str) -> Result<Vec<SvnLogEntry>, SvnError> {
                     in_path = true;
                     path_action.clear();
                     path_directory = false;
+                    path_value.clear();
+                    path_copy_from.clear();
+                    path_copy_from_rev = 0;
                     for attr in e.attributes().flatten() {
                         match attr.key.as_ref() {
                             b"action" => {
@@ -149,6 +155,14 @@ pub fn parse_log_xml(xml: &str) -> Result<Vec<SvnLogEntry>, SvnError> {
                             }
                             // svn log --xml 用 kind="dir" 标记目录，file 是默认值。
                             b"kind" => path_directory = attr.value.as_ref() == b"dir",
+                            // 复制来源只有 -v 输出里才有，迁移时用来还原分支/标签创建。
+                            b"copyfrom-path" => {
+                                path_copy_from = String::from_utf8_lossy(&attr.value).to_string()
+                            }
+                            b"copyfrom-rev" => {
+                                path_copy_from_rev =
+                                    String::from_utf8_lossy(&attr.value).parse().unwrap_or(0)
+                            }
                             _ => {}
                         }
                     }
@@ -164,11 +178,8 @@ pub fn parse_log_xml(xml: &str) -> Result<Vec<SvnLogEntry>, SvnError> {
                 } else if in_msg {
                     message.push_str(&text);
                 } else if in_path {
-                    changed_paths.push(SvnLogPath {
-                        path: text,
-                        action: path_action.clone(),
-                        directory: path_directory,
-                    });
+                    // 路径文本可能被拆成多个事件（缓冲边界或实体转义），先累积再在结束标签 push。
+                    path_value.push_str(&text);
                 }
             }
             Ok(Event::End(ref e)) => match e.name().as_ref() {
@@ -177,8 +188,21 @@ pub fn parse_log_xml(xml: &str) -> Result<Vec<SvnLogEntry>, SvnError> {
                 b"msg" => in_msg = false,
                 b"path" => {
                     in_path = false;
+                    if !path_value.is_empty() {
+                        changed_paths.push(SvnLogPath {
+                            path: std::mem::take(&mut path_value),
+                            action: std::mem::take(&mut path_action),
+                            directory: path_directory,
+                            copy_from_path: (!path_copy_from.is_empty())
+                                .then(|| std::mem::take(&mut path_copy_from)),
+                            copy_from_rev: (path_copy_from_rev > 0).then_some(path_copy_from_rev),
+                        });
+                    }
                     path_action.clear();
                     path_directory = false;
+                    path_value.clear();
+                    path_copy_from.clear();
+                    path_copy_from_rev = 0;
                 }
                 b"logentry" => {
                     entries.push(SvnLogEntry {
@@ -210,6 +234,7 @@ pub fn parse_info_xml(xml: &str) -> Result<SvnInfo, SvnError> {
     let mut path_val = String::new();
     let mut url = String::new();
     let mut repository_root = String::new();
+    let mut repository_uuid = String::new();
     let mut revision: u64 = 0;
     let mut node_kind = String::new();
     let mut schedule = String::new();
@@ -253,7 +278,7 @@ pub fn parse_info_xml(xml: &str) -> Result<SvnInfo, SvnError> {
                             }
                         }
                     }
-                    "url" | "root" | "schedule" => {
+                    "url" | "root" | "schedule" | "uuid" => {
                         current_tag = tag;
                     }
                     _ => {}
@@ -264,6 +289,8 @@ pub fn parse_info_xml(xml: &str) -> Result<SvnInfo, SvnError> {
                 match current_tag.as_str() {
                     "url" => url = text,
                     "root" => repository_root = text,
+                    // <repository><uuid> 全文件唯一，用来区分不同仓库的映射缓存。
+                    "uuid" => repository_uuid = text,
                     "schedule" if in_wc_info => schedule = text,
                     _ => {}
                 }
@@ -292,6 +319,7 @@ pub fn parse_info_xml(xml: &str) -> Result<SvnInfo, SvnError> {
         path: path_val,
         url,
         repository_root,
+        repository_uuid,
         revision,
         node_kind,
         schedule,

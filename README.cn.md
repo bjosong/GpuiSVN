@@ -12,7 +12,7 @@ GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、
 
 截图使用虚构项目、路径和差异数据，不含真实仓库或个人信息。[深色主题](docs/images/screenshots/zh-CN-workspace-dark.png)。
 
-当前正式版本为 **1.7.0**，更新内容见 [发布说明](docs/releases/v1.7.0.zh-CN.md)。
+当前正式版本为 **1.8.0**，更新内容见 [发布说明](docs/releases/v1.8.0.zh-CN.md)。
 
 ## 主要特性
 
@@ -25,6 +25,7 @@ GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、
 - **本地暂存**：将修改文件保存为补丁，或快照未纳管文件，之后恢复或删除记录。
 - **分支与合并**：创建分支／标签并可选切换，Switch 到指定分支 URL，按版本区间或分支未合并版本执行合并，应用前可先预览。
 - **属性与追溯**：在项目树中搜索文件，查看版本、状态、大小与链接目标，增删改 SVN 属性；追溯页按行显示版本号、作者与内容。
+- **迁移到 Git**：六步向导或命令行参数可把仓库历史转成一个全新的本地 Git 仓库，底层走 `git fast-import`；支持完整历史、从指定修订开始或仅当前快照。迁移是单向的、不会 push，合并历史会被线性化。详见[把 SVN 仓库迁移到 Git](docs/migration-to-git.zh-CN.md)。
 - **认证提示**：在应用内输入 SVN 凭据，并按服务器记住旧版 TLS 与证书例外。
 
 ## 与 Cornerstone 的功能对照
@@ -63,6 +64,8 @@ Windows 安装器同样未签名，首次运行会被 SmartScreen 拦截，需�
 
 GpuiSVN 不内置 SVN，请先安装 SVN CLI，例如 macOS 的 `brew install subversion`、Debian/Ubuntu 的 `apt install subversion`，或 Windows 的 SlikSVN。Linux 安装包依赖发行版提供的 `subversion`。在「设置 → SVN 可执行文件」可查看检测到的路径，或指定自定义程序。
 
+只有「迁移到 Git」还需要本机 `git` 命令；应用只在迁移时探测它是否存在，同样不内置。
+
 ## 快速开始
 
 1. 打开 GpuiSVN，添加本地副本打开已有工作副本，或检出远程副本。
@@ -78,6 +81,7 @@ GpuiSVN 不内置 SVN，请先安装 SVN CLI，例如 macOS 的 `brew install su
 
 - 最新稳定版 Rust
 - SVN CLI 1.10 或更高版本
+- Git 命令行（仅「迁移到 Git」功能与其测试需要）
 - Linux 需安装 `.github/workflows/ci.yml` 中列出的 X11／Wayland、Vulkan 与字体开发包
 
 ```bash
@@ -94,7 +98,7 @@ cargo test --manifest-path crates/svn-core/Cargo.toml
 cargo test --manifest-path gpui-app/Cargo.toml
 ```
 
-集成测试需要 `svn` 与 `svnadmin` 可用，才会实际执行 SVN 操作。
+集成测试需要 `svn` 与 `svnadmin` 可用才会实际执行 SVN 操作，迁移回归还需要本机 `git`；缺少对应工具的用例会直接跳过，因此测试全绿并不等于这些路径已被覆盖。
 
 构建与打包桌面应用使用 cargo 和 `scripts/` 下的脚本，无需 Node.js 工具链。
 
@@ -105,11 +109,14 @@ cargo test --manifest-path gpui-app/Cargo.toml
 ```text
 gpui-app/src/           原生 GPUI 客户端（发布版本）
   app.rs                应用状态、操作与布局
+  migrate.rs            迁移到 Git：命令行入口、向导状态与校验
   views/                工作区、提交、日志、属性、暂存、追溯、设置、
-                        检出与更新页面
+                        检出与更新、迁移向导页面
 crates/svn-core/
   src/svn/              与界面框架无关的 SVN CLI 核心：进程执行、
                         参数构造、结果解析、状态、属性与冲突
+  src/git/              Git 可执行文件探测与 fast-import 管道
+  src/migrate/          迁移规划、导入流、断点进度与报告
 scripts/                打包脚本（macOS DMG、Linux deb/tar.gz、Windows zip）
 .github/workflows/      Rust CI 与发布流水线
 ```

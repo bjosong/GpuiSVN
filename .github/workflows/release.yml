@@ -41,7 +41,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y \
-            pkg-config clang libssl-dev subversion libdbus-1-dev \
+            pkg-config clang libssl-dev subversion git libdbus-1-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libx11-xcb-dev \
             libvulkan-dev libfontconfig1-dev libfreetype-dev
       - name: Verify version matches tag

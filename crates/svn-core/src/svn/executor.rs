@@ -128,6 +128,9 @@ pub(crate) enum CaptureMode {
     Buffered,
     /// 同 Buffered，但使用导出级超时，供整棵目录树的导出使用。
     BufferedLong,
+    /// 原样返回 stdout 字节，跳过字符集探测。SVN→Git 迁移读取文件内容必须走这一路，
+    /// 否则 `decode_output` 会把含 NUL 或非法 UTF-8 的二进制写坏。
+    BufferedRaw,
     /// Decode line by line and stop early at a marker, an unprintable line or a
     /// size limit. Used by the diff pane so a huge diff never enters memory
     /// whole and never blocks the UI thread while it is indexed.
@@ -157,6 +160,8 @@ pub(crate) struct Capture {
     pub unprintable: bool,
     /// The decoded output exceeded the budget and was discarded.
     pub truncated: bool,
+    /// 原始 stdout 字节，仅 [`CaptureMode::BufferedRaw`] 填充；其余模式为空。
+    pub raw: Vec<u8>,
 }
 
 impl Capture {
@@ -167,6 +172,18 @@ impl Capture {
             marker_found: false,
             unprintable: false,
             truncated: false,
+            raw: Vec::new(),
+        }
+    }
+
+    fn raw_bytes(bytes: Vec<u8>) -> Self {
+        Self {
+            text: String::new(),
+            line_offsets: Vec::new(),
+            marker_found: false,
+            unprintable: false,
+            truncated: false,
+            raw: bytes,
         }
     }
 }
@@ -185,6 +202,14 @@ pub(crate) async fn execute_svn_long(
     Ok(execute_svn_capture(args, path, CaptureMode::BufferedLong)
         .await?
         .text)
+}
+
+/// 原样返回 stdout 字节，不经字符集解码。仅供 SVN→Git 迁移读取文件内容使用，
+/// 其它调用方应按需选择 `execute_svn` / `execute_svn_stream`。
+pub async fn execute_svn_raw(args: &[&str], path: Option<&str>) -> Result<Vec<u8>, SvnError> {
+    Ok(execute_svn_capture(args, path, CaptureMode::BufferedRaw)
+        .await?
+        .raw)
 }
 
 /// Streams a command's stdout with early-stop rules instead of buffering it.
@@ -599,6 +624,10 @@ async fn execute_svn_with_credentials_mode(
         CaptureMode::BufferedLong => Ok(Capture::buffered(
             collect_command_output_with_password(&mut cmd, SVN_EXPORT_TIMEOUT, password).await?,
         )),
+        // 原始字节走导出级超时：单个文件经慢速网络 cat 也可能超过 120 秒。
+        CaptureMode::BufferedRaw => Ok(Capture::raw_bytes(
+            collect_command_output_raw(&mut cmd, SVN_EXPORT_TIMEOUT, password).await?,
+        )),
         CaptureMode::Stream(policy) => {
             collect_command_output_streamed(&mut cmd, SVN_STREAM_TIMEOUT, password, policy).await
         }
@@ -608,6 +637,53 @@ async fn execute_svn_with_credentials_mode(
 #[cfg(test)]
 async fn collect_command_output(cmd: &mut Command, deadline: Duration) -> Result<String, SvnError> {
     collect_command_output_with_password(cmd, deadline, None).await
+}
+
+/// 与 `collect_command_output_with_password` 相同，但原样返回 stdout 字节。
+/// 失败时仍解码 stderr 供上层识别认证/连接错误。
+async fn collect_command_output_raw(
+    cmd: &mut Command,
+    deadline: Duration,
+    password: Option<&str>,
+) -> Result<Vec<u8>, SvnError> {
+    cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
+    if password.is_none() {
+        cmd.stdin(Stdio::null());
+    }
+    let output = timeout(deadline, async {
+        use tokio::io::AsyncWriteExt;
+        let mut child = cmd.spawn()?;
+        if let Some(password) = password {
+            if let Some(mut stdin) = child.stdin.take() {
+                stdin.write_all(password.as_bytes()).await?;
+                stdin.write_all(b"\n").await?;
+            }
+        }
+        child.wait_with_output().await
+    })
+    .await
+    .map_err(|_| SvnError::Timeout)?
+    .map_err(|error| {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            SvnError::SvnNotFound
+        } else {
+            SvnError::CommandFailed(error.to_string())
+        }
+    })?;
+    if output.status.success() {
+        Ok(output.stdout)
+    } else {
+        let stdout = crate::text_encoding::decode_output(&output.stdout);
+        let stderr = crate::text_encoding::decode_output(&output.stderr);
+        let message = if stdout.trim_start().starts_with("<?xml") && !stderr.trim().is_empty() {
+            stderr.trim().to_string()
+        } else {
+            format!("{}\n{}", stdout.trim(), stderr.trim())
+                .trim()
+                .to_string()
+        };
+        Err(SvnError::CommandFailed(message))
+    }
 }
 
 async fn collect_command_output_with_password(
@@ -749,6 +825,7 @@ async fn collect_command_output_streamed(
                 marker_found,
                 unprintable,
                 truncated,
+                raw: Vec::new(),
             });
         }
         if !status.success() {
@@ -769,6 +846,7 @@ async fn collect_command_output_streamed(
             marker_found,
             unprintable,
             truncated,
+            raw: Vec::new(),
         })
     })
     .await

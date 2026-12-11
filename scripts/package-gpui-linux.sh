@@ -41,7 +41,7 @@ Section: devel
 Priority: optional
 Architecture: $ARCH
 Maintainer: GpuiSVN <noreply@example.com>
-Depends: subversion, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libdbus-1-3
+Depends: subversion, git, libxkbcommon0, libxkbcommon-x11-0, libwayland-client0, libvulkan1, libfontconfig1, libdbus-1-3
 Description: Native GPUI Subversion client
 CONTROL
 

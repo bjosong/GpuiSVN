@@ -12,7 +12,7 @@ It is written natively in Rust with GPUI, calls the local SVN CLI, and keeps the
 
 Screenshots use fictional projects, paths, and diffs; no real repository or personal data is shown. [Dark theme](docs/images/screenshots/en-workspace-dark.png).
 
-Current stable version: **1.7.0**. See the [release notes](docs/releases/v1.7.0.md) and [release workflow](docs/releasing.md).
+Current stable version: **1.8.0**. See the [release notes](docs/releases/v1.8.0.md) and [release workflow](docs/releasing.md).
 
 ## Highlights
 
@@ -25,6 +25,7 @@ Current stable version: **1.7.0**. See the [release notes](docs/releases/v1.7.0.
 - **Local stashes:** Save a modified file as a patch, or snapshot unversioned files, then restore or delete the record later.
 - **Branching and merging:** Create branches and tags (optionally switching to the new branch), switch to a branch URL, and merge a revision range or a branch's unmerged revisions with a preview before applying.
 - **Properties and blame:** Search the project tree, inspect file metadata, add or delete SVN properties, and read line-by-line blame with revision and author.
+- **SVN to Git migration:** A six-step wizard, or a command-line flag, converts repository history into a new local Git repository through `git fast-import` — full history, from a chosen revision, or a single snapshot. One-way, never pushed, and merge history is linearized. See [Migrating an SVN repository to Git](docs/migration-to-git.md).
 - **Authentication:** Enter SVN credentials in the app and remember legacy TLS and certificate exceptions per server.
 
 ## Comparison with Cornerstone
@@ -63,6 +64,8 @@ The Windows installer is also unsigned, so SmartScreen warns on the first run; e
 
 GpuiSVN does not bundle SVN. Install the SVN CLI first, for example `brew install subversion`, `apt install subversion`, or SlikSVN on Windows. The Linux package depends on the distribution's `subversion` package. Settings → SVN executable shows the detected path and accepts a custom executable.
 
+Only the SVN→Git migration additionally needs a local `git` command; it is probed when a migration starts and is still not bundled.
+
 ## Quick Start
 
 1. Open GpuiSVN and add a local working copy, or check out a repository from a URL.
@@ -78,6 +81,7 @@ Requirements:
 
 - Latest stable Rust toolchain
 - SVN CLI 1.10 or later
+- Git command line, for the SVN→Git migration and its tests
 - On Linux, the X11/Wayland, Vulkan, and font development packages listed in `.github/workflows/ci.yml`
 
 ```bash
@@ -94,7 +98,7 @@ cargo test --manifest-path crates/svn-core/Cargo.toml
 cargo test --manifest-path gpui-app/Cargo.toml
 ```
 
-Both `svn` and `svnadmin` must be available so the integration tests exercise SVN.
+Both `svn` and `svnadmin` must be available so the integration tests exercise SVN, and `git` must be available so the migration round-trip tests run; tests that need a missing tool return early, so a green run does not prove that path was covered.
 
 Building and packaging the desktop app uses cargo and the scripts in `scripts/`; no Node.js toolchain is required.
 
@@ -105,11 +109,14 @@ See [SETUP.md](SETUP.md) for environment setup and troubleshooting, and [CONTRIB
 ```text
 gpui-app/src/           Native GPUI client (published app)
   app.rs                Application state, actions, and layout
+  migrate.rs            SVN to Git migration: CLI entry, wizard state, validation
   views/                Workspace, commit, log, properties, stash, blame,
-                        settings, checkout, and update pages
+                        settings, checkout, update, and migration wizard pages
 crates/svn-core/
   src/svn/              Framework-independent SVN CLI core: execution,
                         arguments, parsing, status, properties, conflicts
+  src/git/              Git executable detection and the fast-import pipe
+  src/migrate/          Migration planning, import stream, progress, report
 scripts/                Packaging for macOS DMG, Linux deb/tar.gz, Windows zip
 .github/workflows/      Rust CI and release workflows
 ```

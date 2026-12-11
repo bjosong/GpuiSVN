@@ -62,7 +62,7 @@ Selecting a file loads its diff on the right. The header shows the compared revi
 
 Row buttons act on a single file. Revert changes discards uncommitted local changes and does not rewrite repository history. Delete unversioned file removes the local target without using the recycle bin.
 
-The toolbar provides Refresh, open in folder, VS Code, and terminal shortcuts, theme and language toggles, and Settings. The open-in shortcuts use macOS applications.
+The toolbar, which also serves as the window title bar, provides Refresh, open in folder, VS Code, and terminal shortcuts, theme and language toggles, and Settings. The open-in shortcuts use macOS applications.
 
 ## Update before committing
 

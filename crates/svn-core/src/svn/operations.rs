@@ -2858,6 +2858,8 @@ mod tests {
                 path: "/trunk/add-file.txt".to_string(),
                 action: "A".to_string(),
                 directory: false,
+                copy_from_path: None,
+                copy_from_rev: None,
             }],
         };
 

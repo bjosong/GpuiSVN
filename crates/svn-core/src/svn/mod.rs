@@ -13,6 +13,7 @@ mod incoming;
 pub mod keychain;
 mod operations;
 mod parser;
+pub(crate) use parser::{parse_info_xml, parse_log_xml};
 mod preview;
 mod properties;
 mod proxy;
@@ -26,7 +27,10 @@ mod working_copy;
 pub use update_result::{update_with_result, UpdateResult, UpdatedFile};
 pub use working_copy::{move_target, relocate, revert_preview, revert_reviewed};
 
-pub use executor::{configure_credentials, configure_svn_executable, SvnError, SvnRuntimeInfo};
+pub use executor::{
+    configure_credentials, configure_svn_executable, execute_svn, execute_svn_raw, SvnError,
+    SvnRuntimeInfo,
+};
 pub use file_filter::FileFilter;
 pub use incoming::{incoming_logs, incoming_state, IncomingState};
 pub use operations::*;

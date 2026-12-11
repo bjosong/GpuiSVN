@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 use std::path::{Component, Path, PathBuf};
 
 pub mod diff_document;
+pub mod git;
+pub mod migrate;
 pub mod svn;
 mod text_encoding;
 
@@ -63,6 +65,12 @@ pub struct SvnLogPath {
     /// `<path kind="dir">`：目录变更只需建目录，文件变更才导出内容。
     #[serde(default)]
     pub directory: bool,
+    /// `<path action="A" copyfrom-path="/trunk/x" copyfrom-rev="3">`：复制来源。
+    /// SVN 的分支/标签创建本质是一次 copy，迁移到 Git 时据此还原分支与标签。
+    #[serde(default)]
+    pub copy_from_path: Option<String>,
+    #[serde(default)]
+    pub copy_from_rev: Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -73,6 +81,9 @@ pub struct SvnInfo {
     pub revision: u64,
     pub node_kind: String,
     pub schedule: String,
+    /// `Repository UUID`：迁移功能用它按库隔离作者映射缓存。
+    #[serde(default)]
+    pub repository_uuid: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

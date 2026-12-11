@@ -6,6 +6,7 @@ pub mod confirm;
 pub mod conflict;
 pub mod file_op;
 pub mod log;
+pub mod migrate;
 pub mod name_prompt;
 pub mod prompt;
 pub mod properties;

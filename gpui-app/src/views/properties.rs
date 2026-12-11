@@ -54,6 +54,17 @@ pub fn render(
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.open_file_op(FileOpKind::Relocate, window, cx)
                 })),
+        )
+        .child(
+            Button::new("workspace-migrate")
+                .small()
+                .icon(gpui_kit::assets::IconName::GitBranch)
+                .label(lang.pick("迁移到 Git…", "Migrate to Git…"))
+                .disabled(this.busy)
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let path = this.current_path.clone();
+                    this.open_migrate_wizard(path, window, cx)
+                })),
         );
 
     let palette = *p;

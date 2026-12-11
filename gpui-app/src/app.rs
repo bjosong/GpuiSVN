@@ -30,6 +30,40 @@ use crate::svn_bridge;
 use crate::ui::{palette, Palette};
 use crate::views;
 
+/// 顶栏高度，同时是 macOS 红绿灯垂直居中的依据（见 `main.rs` 的 `traffic_light_position`）。
+pub const TOOLBAR_HEIGHT: Pixels = px(56.);
+
+/// 顶栏子项间距（`gap_3`）。
+const TOOLBAR_GAP: f32 = 12.;
+
+/// header 的左右内边距（`px_4`），强调条因此落在「侧栏右边界 + 16」。
+const HEADER_SIDE_PADDING: f32 = 16.;
+
+/// 品牌区与窗口按钮之间的额外间距：TitleBar 的左留白按按钮尺寸取整（macOS 红绿灯占满 80），
+/// 直接接着排 logo 会贴得太紧，故在品牌框内左侧再留出一段（`w()` 含内边距，不影响导航对齐）。
+const BRAND_LEADING_GAP: f32 = 12.;
+
+/// TitleBar 为窗口按钮让出的顶栏左侧宽度：macOS 是红绿灯 80，其他平台 12；Linux 客户端装饰下
+/// 左端还会先排一排窗口按钮（每个宽 `TITLE_BAR_HEIGHT` = 34）。组件里这些值是私有常量，此处按
+/// gpui-component 0.11.0 的实现复刻，用于把顶栏元素对齐到内容区。
+fn title_bar_leading_inset(window: &Window, cx: &App) -> f32 {
+    let mut inset = if cfg!(target_os = "macos") { 80. } else { 12. };
+    #[cfg(target_os = "linux")]
+    if matches!(window.window_decorations(), Decorations::Client { .. }) {
+        let layout = cx
+            .button_layout()
+            .unwrap_or_else(WindowButtonLayout::linux_default);
+        inset += 34. * layout.left.iter().filter(|button| button.is_some()).count() as f32;
+    }
+    #[cfg(not(target_os = "linux"))]
+    let _ = cx;
+    // 组件在全屏时给内层 bar 补了 `ps(rems(0.75))`，即再多让 12px。
+    if window.is_fullscreen() {
+        inset += 12.;
+    }
+    inset
+}
+
 gpui_kit::actions!(
     gpuisvn,
     [
@@ -127,6 +161,10 @@ pub struct AppView {
     pub file_op: Option<FileOpDialog>,
     /// 分支/标签创建浮层（svn copy + 可选切换）。
     pub branch_dialog: Option<BranchDialog>,
+    /// SVN→Git 迁移向导浮层（六步：来源 → 作者 → 布局 → 预检 → 进度 → 结果）。
+    pub migrate_wizard: Option<crate::migrate::Wizard>,
+    /// 迁移任务的协作式停止标志：置位后驱动层在当前批次边界收尾并出报告。
+    migrate_cancel: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// svn switch 切换分支浮层。
     pub switch_dialog: Option<SwitchDialog>,
     /// 合并浮层（预览 → 应用到工作副本）。
@@ -385,6 +423,8 @@ impl AppView {
             confirm: None,
             file_op: None,
             branch_dialog: None,
+            migrate_wizard: None,
+            migrate_cancel: None,
             switch_dialog: None,
             merge_dialog: None,
             branch_picker: None,
@@ -4809,6 +4849,428 @@ impl AppView {
         .detach();
     }
 
+    // ── SVN→Git 迁移向导 ────────────────────────────────────────────────
+
+    /// 打开迁移向导：`source` 是侧边栏右键带入的工作副本路径，缺省用当前副本。
+    pub fn open_migrate_wizard(
+        &mut self,
+        source: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.migrate_wizard.is_some() {
+            return;
+        }
+        self.error = None;
+        let lang = self.lang();
+        let source = source
+            .or_else(|| self.current_path.clone())
+            .or_else(|| self.info.as_ref().map(|info| info.url.clone()))
+            .unwrap_or_default();
+        let target = suggested_target(&source);
+        let wizard = crate::migrate::Wizard {
+            step: crate::migrate::STEP_SOURCE,
+            source: wizard_field(
+                &source,
+                lang.pick(
+                    "SVN 工作副本路径或仓库 URL",
+                    "Working copy path or repository URL",
+                ),
+                window,
+                cx,
+            ),
+            target: wizard_field(
+                &target,
+                lang.pick("目标 git 目录（需为空）", "Empty target directory"),
+                window,
+                cx,
+            ),
+            from_rev: wizard_field(
+                "",
+                lang.pick("起始修订，例如 400", "Start revision, e.g. 400"),
+                window,
+                cx,
+            ),
+            domain: wizard_field(
+                "svn.local",
+                lang.pick("默认邮箱域，例如 corp.example", "Default email domain"),
+                window,
+                cx,
+            ),
+            trunk: wizard_field(
+                "trunk",
+                lang.pick("trunk 路径段", "Trunk segment"),
+                window,
+                cx,
+            ),
+            branches: wizard_field(
+                "branches",
+                lang.pick("branches 路径段", "Branches segment"),
+                window,
+                cx,
+            ),
+            tags: wizard_field("tags", lang.pick("tags 路径段", "Tags segment"), window, cx),
+            main_branch: wizard_field(
+                "main",
+                lang.pick("主干分支名", "Main branch name"),
+                window,
+                cx,
+            ),
+            granularity: crate::migrate::Granularity::Full,
+            authors: Vec::new(),
+            authors_uuid: None,
+            precheck: None,
+            loading: false,
+            error: None,
+            report: None,
+            progress: None,
+            aborted: false,
+        };
+        self.migrate_wizard = Some(wizard);
+        cx.notify();
+    }
+
+    pub fn close_migrate_wizard(&mut self, cx: &mut Context<Self>) {
+        if self
+            .migrate_wizard
+            .as_ref()
+            .is_some_and(|wizard| wizard.step == crate::migrate::STEP_RUNNING)
+        {
+            // 运行中不给直接关闭：先请求停止，等结果页出来再关。
+            self.stop_migration(cx);
+            return;
+        }
+        self.migrate_wizard = None;
+        self.migrate_cancel = None;
+        cx.notify();
+    }
+
+    pub fn set_migrate_granularity(
+        &mut self,
+        pick: crate::migrate::Granularity,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(wizard) = self.migrate_wizard.as_mut() else {
+            return;
+        };
+        if wizard.granularity != pick {
+            wizard.granularity = pick;
+            wizard.error = None;
+            cx.notify();
+        }
+    }
+
+    /// 步骤条回跳：只允许回到已完成的步骤（前面的输入都还在）。
+    pub fn goto_migrate_step(&mut self, step: usize, cx: &mut Context<Self>) {
+        let Some(wizard) = self.migrate_wizard.as_mut() else {
+            return;
+        };
+        if step == 0 || step >= wizard.step || step > crate::migrate::STEP_REVIEW {
+            return;
+        }
+        wizard.step = step;
+        wizard.error = None;
+        cx.notify();
+    }
+
+    pub fn prev_migrate_step(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.migrate_wizard.as_mut() else {
+            return;
+        };
+        if wizard.step > crate::migrate::STEP_SOURCE {
+            wizard.step -= 1;
+            wizard.error = None;
+            cx.notify();
+        }
+    }
+
+    pub fn next_migrate_step(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.migrate_wizard.clone() else {
+            return;
+        };
+        let lang = self.lang();
+        let draft = wizard.draft(cx);
+        let problem = match wizard.step {
+            crate::migrate::STEP_SOURCE => crate::migrate::check_scope(&draft, wizard.granularity),
+            crate::migrate::STEP_AUTHORS => crate::migrate::check_authors(&draft),
+            crate::migrate::STEP_LAYOUT => crate::migrate::check_layout(&draft),
+            _ => None,
+        };
+        if let Some(issue) = problem {
+            if let Some(open) = self.migrate_wizard.as_mut() {
+                open.error = Some(views::migrate::issue_text(&issue, lang));
+            }
+            cx.notify();
+            return;
+        }
+        // 进入作者步要日志；进入预检步时若来源或起始修订变过就得重探。
+        let stale = !wizard.precheck_matches(&crate::migrate::probe_key(
+            &draft.source,
+            wizard.granularity,
+            &draft.from_rev,
+        ));
+        let probe_first = wizard.step == crate::migrate::STEP_SOURCE
+            || (wizard.step == crate::migrate::STEP_LAYOUT && stale);
+        if let Some(open) = self.migrate_wizard.as_mut() {
+            open.step = crate::migrate::next_step(wizard.step);
+            open.error = None;
+        }
+        cx.notify();
+        if probe_first {
+            self.load_migrate_authors(cx);
+        }
+    }
+
+    /// 探测仓库 + 本机 git + 收集区间日志作者，一次填好预检页与作者表。
+    pub fn load_migrate_authors(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.migrate_wizard.clone() else {
+            return;
+        };
+        if wizard.loading {
+            return;
+        }
+        let lang = self.lang();
+        let draft = wizard.draft(cx);
+        let problem = crate::migrate::check_scope(&draft, wizard.granularity)
+            .or_else(|| crate::migrate::check_layout(&draft));
+        if let Some(issue) = problem {
+            if let Some(open) = self.migrate_wizard.as_mut() {
+                open.error = Some(views::migrate::issue_text(&issue, lang));
+            }
+            cx.notify();
+            return;
+        }
+        let key = crate::migrate::probe_key(&draft.source, wizard.granularity, &draft.from_rev);
+        let source = draft.source.clone();
+        let pick = wizard.granularity;
+        let start_text = draft.from_rev.clone();
+        if let Some(open) = self.migrate_wizard.as_mut() {
+            open.loading = true;
+            open.error = None;
+        }
+        cx.notify();
+        let handle = svn_bridge::spawn(async move {
+            let src = svn_core::migrate::source::probe(&source)
+                .await
+                .map_err(|e| e.to_string())?;
+            let git = svn_core::git::configure_git_executable(None)
+                .await
+                .map_err(|e| e.to_string())?;
+            let start = match pick {
+                crate::migrate::Granularity::From => {
+                    parse_positive_revision(&start_text).unwrap_or(1).max(1)
+                }
+                crate::migrate::Granularity::Snapshot => src.head_revision,
+                crate::migrate::Granularity::Full => 1,
+            };
+            let entries = svn_core::migrate::source::revisions(&src, start, src.head_revision)
+                .await
+                .map_err(|e| e.to_string())?;
+            let authors: Vec<String> = entries.iter().map(|entry| entry.author.clone()).collect();
+            Ok::<_, String>((src, git.version, authors))
+        });
+        cx.spawn(async move |this, cx| {
+            let result = handle.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                let Some(open) = this.migrate_wizard.as_mut() else {
+                    return;
+                };
+                open.loading = false;
+                let (src, git_version, authors) = match result {
+                    Ok(Ok(value)) => value,
+                    Ok(Err(error)) => {
+                        open.error = Some(error);
+                        cx.notify();
+                        return;
+                    }
+                    Err(error) => {
+                        open.error = Some(error.to_string());
+                        cx.notify();
+                        return;
+                    }
+                };
+                open.precheck = Some(crate::migrate::Precheck {
+                    root_url: src.root_url.clone(),
+                    uuid: src.repository_uuid.clone(),
+                    head_revision: src.head_revision,
+                    git_version,
+                    key: key.clone(),
+                });
+                // 同一仓库的历史映射先带出，日志里新出现的账号补空行。
+                let saved = crate::migrate::load_authors(&src.repository_uuid);
+                let mut names =
+                    crate::migrate::distinct_authors(authors.iter().map(String::as_str));
+                for (svn, _name, _email) in &saved {
+                    if !names.iter().any(|known| known == svn) {
+                        names.push(svn.clone());
+                    }
+                }
+                let rows = names
+                    .into_iter()
+                    .map(|svn| {
+                        let preset = saved.iter().find(|(known, _, _)| *known == svn);
+                        crate::migrate::AuthorRow {
+                            name: wizard_field(
+                                preset.map(|(_, name, _)| name.as_str()).unwrap_or(""),
+                                lang.pick("Git 姓名", "Git name"),
+                                window,
+                                cx,
+                            ),
+                            email: wizard_field(
+                                preset.map(|(_, _, email)| email.as_str()).unwrap_or(""),
+                                lang.pick("name@example.com", "name@example.com"),
+                                window,
+                                cx,
+                            ),
+                            svn,
+                        }
+                    })
+                    .collect();
+                open.authors = rows;
+                open.authors_uuid = Some(src.repository_uuid);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_migrate_source(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(source), Some(target)) = (
+            self.migrate_wizard.as_ref().map(|w| w.source.clone()),
+            self.migrate_wizard.as_ref().map(|w| w.target.clone()),
+        ) else {
+            return;
+        };
+        cx.spawn_in(window, async move |_this, cx| {
+            let Some(folder) = svn_bridge::pick_folder().await else {
+                return;
+            };
+            let suggested = suggested_target(&folder);
+            let _ = cx.update(|window, cx| {
+                source.update(cx, |state, cx| state.set_value(folder, window, cx));
+                if target.read(cx).value().trim().is_empty() && !suggested.is_empty() {
+                    target.update(cx, |state, cx| state.set_value(suggested, window, cx));
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn pick_migrate_target(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(target) = self.migrate_wizard.as_ref().map(|w| w.target.clone()) else {
+            return;
+        };
+        cx.spawn_in(window, async move |_this, cx| {
+            let Some(folder) = svn_bridge::pick_folder().await else {
+                return;
+            };
+            let _ = cx.update(|window, cx| {
+                target.update(cx, |state, cx| state.set_value(folder, window, cx));
+            });
+        })
+        .detach();
+    }
+
+    /// 开始迁移：批次切分与落盘都在库层，UI 只收尾并展示报告。
+    pub fn start_migration(&mut self, cx: &mut Context<Self>) {
+        let Some(wizard) = self.migrate_wizard.clone() else {
+            return;
+        };
+        if self.busy || wizard.loading {
+            return;
+        }
+        let lang = self.lang();
+        let draft = wizard.draft(cx);
+        let resumable = crate::migrate::inspect_target(std::path::Path::new(&draft.target))
+            == crate::migrate::TargetState::Resumable;
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let request = match crate::migrate::build_request(
+            &draft,
+            wizard.granularity,
+            resumable,
+            cancel.clone(),
+        ) {
+            Ok(request) => request,
+            Err(issue) => {
+                if let Some(open) = self.migrate_wizard.as_mut() {
+                    open.error = Some(views::migrate::issue_text(&issue, lang));
+                }
+                cx.notify();
+                return;
+            }
+        };
+        if let Some(uuid) = wizard.authors_uuid.clone() {
+            crate::migrate::save_authors(&uuid, &draft.authors);
+        }
+        self.migrate_cancel = Some(cancel);
+        if let Some(open) = self.migrate_wizard.as_mut() {
+            open.step = crate::migrate::STEP_RUNNING;
+            open.error = None;
+            open.report = None;
+            open.progress = None;
+            open.aborted = false;
+        }
+        let handle = svn_bridge::spawn(async move {
+            svn_core::migrate::migrate(&request)
+                .await
+                .map_err(|e| e.to_string())
+        });
+        self.begin_task(TaskKind::Migrate, &handle, cx);
+        cx.spawn(async move |this, cx| {
+            let outcome = handle.await;
+            let _ = this.update(cx, |this, cx| {
+                this.migrate_cancel = None;
+                if !this.finish_task(cx) {
+                    // 被顶部「取消」中止：退回预检步，续跑提示按目标目录重算。
+                    if let Some(open) = this.migrate_wizard.as_mut() {
+                        if open.step == crate::migrate::STEP_RUNNING {
+                            open.step = crate::migrate::STEP_REVIEW;
+                        }
+                    }
+                    return;
+                }
+                match outcome {
+                    Ok(Ok(outcome)) => {
+                        if let Some(open) = this.migrate_wizard.as_mut() {
+                            open.step = crate::migrate::STEP_RESULT;
+                            open.report = Some(outcome.report);
+                            open.progress = Some(outcome.progress);
+                            open.aborted = outcome.aborted;
+                        }
+                    }
+                    Ok(Err(error)) => {
+                        if let Some(open) = this.migrate_wizard.as_mut() {
+                            open.step = crate::migrate::STEP_REVIEW;
+                            open.error = Some(error);
+                        }
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 请求停止：置位协作式取消标志，驱动层在当前批次边界收尾并出报告。
+    pub fn stop_migration(&mut self, cx: &mut Context<Self>) {
+        let Some(flag) = self.migrate_cancel.as_ref() else {
+            return;
+        };
+        if flag.swap(true, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let lang = self.lang();
+        self.notice = Some(
+            lang.pick(
+                "将在当前批次结束后停止迁移",
+                "Stopping the migration after the current batch",
+            )
+            .to_string(),
+        );
+        cx.notify();
+    }
+
     /// 导出选中项：系统保存对话框选一个不存在的新路径，后台执行 svn export。
     pub fn export_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let (Some(workspace), Some(file)) =
@@ -5139,7 +5601,12 @@ impl AppView {
         cx.notify();
     }
 
-    fn render_toolbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
+    fn render_toolbar(
+        &mut self,
+        p: &Palette,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let lang = self.lang();
         let open_editor_tooltip = self.editor_tooltip();
         let app_icon = if cx.theme().is_dark() {
@@ -5152,157 +5619,189 @@ impl AppView {
             nav = nav.child(nav_item(page, page.title(lang), p, self.page == page, cx));
         }
 
-        h_flex()
-            .h(px(56.))
+        // 导航项要和 header 的强调条同处一条垂直线：强调条起点 = 侧栏右边界 + header 的 `px_4`，
+        // 顶栏内容起点则被 TitleBar 的窗口按钮留白推右，两者之差减去一项间距就是品牌区宽度。
+        let nav_x = self.cfg.sidebar_width + HEADER_SIDE_PADDING;
+        let brand_width = px((nav_x - TOOLBAR_GAP - title_bar_leading_inset(window, cx)).max(104.));
+
+        // TitleBar 负责拖拽移窗、双击缩放与各平台的窗口按钮；它的样式覆盖只写颜色和
+        // 尺寸，左右内边距留给组件（macOS 要空出红绿灯，Windows 要把按钮排在末尾）。
+        component::TitleBar::new()
+            .h(TOOLBAR_HEIGHT)
             .flex_none()
-            .items_center()
-            .gap_3()
-            .px_3()
             .bg(p.toolbar)
             .border_b_1()
             .border_color(p.outline_variant)
             .child(
                 h_flex()
+                    .flex_1()
+                    .min_w_0()
                     .items_center()
-                    .gap_2()
+                    .gap_3()
+                    .pr_3()
                     .child(
-                        div()
-                            .size(px(28.))
-                            .flex()
+                        h_flex()
+                            .w(brand_width)
                             .items_center()
-                            .justify_center()
-                            .rounded(px(6.))
-                            .overflow_hidden()
-                            .child(img(app_icon).size(px(28.))),
+                            .gap_2()
+                            .pl(px(BRAND_LEADING_GAP))
+                            .child(
+                                div()
+                                    .size(px(28.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(6.))
+                                    .overflow_hidden()
+                                    .child(img(app_icon).size(px(28.))),
+                            )
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child("GpuiSVN"),
+                            ),
+                    )
+                    .child(nav)
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("toolbar-refresh")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(lang.pick("刷新", "Refresh"))
+                            .disabled(self.loading || self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
                     )
                     .child(
-                        div()
-                            .text_base()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("GpuiSVN"),
-                    ),
-            )
-            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
-            .child(nav)
-            .child(div().flex_1())
-            .child(
-                Button::new("toolbar-refresh")
-                    .ghost()
-                    .small()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(lang.pick("刷新", "Refresh"))
-                    .disabled(self.loading || self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.refresh_current(cx))),
-            )
-            .child(
-                Button::new("toolbar-open-finder")
-                    .ghost()
-                    .small()
-                    .icon(IconName::FolderClosed)
-                    .tooltip(lang.pick("在文件管理器中打开", "Open in File Manager"))
-                    .disabled(self.current_path.is_none())
-                    .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(path) = this.current_path.clone() {
-                            svn_bridge::open_in("path", &path);
-                        }
-                    })),
-            )
-            .child(
-                Button::new("toolbar-open-vscode")
-                    .ghost()
-                    .small()
-                    .icon(IconName::ExternalLink)
-                    .tooltip(SharedString::from(open_editor_tooltip))
-                    .disabled(self.current_path.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_from_toolbar(cx);
-                    })),
-            )
-            .child(
-                Button::new("toolbar-terminal")
-                    .ghost()
-                    .small()
-                    .icon(IconName::SquareTerminal)
-                    .tooltip(lang.pick("在终端中打开", "Open in Terminal"))
-                    .disabled(self.current_path.is_none())
-                    .on_click(cx.listener(|this, _, _, _| {
-                        if let Some(path) = this.current_path.clone() {
-                            svn_bridge::open_in("terminal", &path);
-                        }
-                    })),
-            )
-            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
-            .child(
-                Button::new("toolbar-branch")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::GitBranch)
-                    .tooltip(lang.pick("创建分支/标签…", "Branch / Tag…"))
-                    .disabled(self.current_path.is_none() || self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.open_branch_dialog(BranchKind::Branch, window, cx)
-                    })),
-            )
-            .child(
-                Button::new("toolbar-switch")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::Repeat)
-                    .tooltip(lang.pick("切换到分支…", "Switch to branch…"))
-                    .disabled(self.current_path.is_none() || self.busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_switch_dialog(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("toolbar-merge")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::GitMerge)
-                    .tooltip(lang.pick("合并…", "Merge…"))
-                    .disabled(self.current_path.is_none() || self.busy)
-                    .on_click(
-                        cx.listener(|this, _, window, cx| this.open_merge_dialog(window, cx)),
-                    ),
-            )
-            .child(
-                Button::new("toolbar-cleanup")
-                    .ghost()
-                    .small()
-                    .icon(gpui_kit::assets::IconName::Wrench)
-                    .tooltip(lang.pick("清理锁定（cleanup）", "Cleanup locked working copy"))
-                    .disabled(self.current_path.is_none() || self.busy)
-                    .on_click(cx.listener(|this, _, _, cx| this.run_cleanup(cx))),
-            )
-            .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
-            .child(
-                Button::new("toolbar-theme")
-                    .ghost()
-                    .small()
-                    .icon(if p.dark {
-                        IconName::Sun
-                    } else {
-                        IconName::Moon
-                    })
-                    .tooltip(lang.pick("切换主题", "Toggle theme"))
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
-            )
-            .child(
-                Button::new("toolbar-language")
-                    .ghost()
-                    .small()
-                    .label(if lang == Lang::ZhCn { "中" } else { "EN" })
-                    .tooltip(lang.pick("切换语言", "Switch language"))
-                    .on_click(cx.listener(|this, _, window, cx| this.toggle_language(window, cx))),
-            )
-            .child(
-                Button::new("toolbar-settings")
-                    .ghost()
-                    .small()
-                    .icon(IconName::Settings)
-                    .selected(self.page == Page::Settings)
-                    .tooltip(lang.pick("设置", "Settings"))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_page(Page::Settings, cx))),
+                        Button::new("toolbar-open-finder")
+                            .ghost()
+                            .small()
+                            .icon(IconName::FolderClosed)
+                            .tooltip(lang.pick("在文件管理器中打开", "Open in File Manager"))
+                            .disabled(self.current_path.is_none())
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if let Some(path) = this.current_path.clone() {
+                                    svn_bridge::open_in("path", &path);
+                                }
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-open-vscode")
+                            .ghost()
+                            .small()
+                            .icon(IconName::ExternalLink)
+                            .tooltip(SharedString::from(open_editor_tooltip))
+                            .disabled(self.current_path.is_none())
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.open_from_toolbar(cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-terminal")
+                            .ghost()
+                            .small()
+                            .icon(IconName::SquareTerminal)
+                            .tooltip(lang.pick("在终端中打开", "Open in Terminal"))
+                            .disabled(self.current_path.is_none())
+                            .on_click(cx.listener(|this, _, _, _| {
+                                if let Some(path) = this.current_path.clone() {
+                                    svn_bridge::open_in("terminal", &path);
+                                }
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+                    .child(
+                        Button::new("toolbar-branch")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::GitBranch)
+                            .tooltip(lang.pick("创建分支/标签…", "Branch / Tag…"))
+                            .disabled(self.current_path.is_none() || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_branch_dialog(BranchKind::Branch, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-switch")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::Repeat)
+                            .tooltip(lang.pick("切换到分支…", "Switch to branch…"))
+                            .disabled(self.current_path.is_none() || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_switch_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-merge")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::GitMerge)
+                            .tooltip(lang.pick("合并…", "Merge…"))
+                            .disabled(self.current_path.is_none() || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_merge_dialog(window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("toolbar-cleanup")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::Wrench)
+                            .tooltip(
+                                lang.pick("清理锁定（cleanup）", "Cleanup locked working copy"),
+                            )
+                            .disabled(self.current_path.is_none() || self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.run_cleanup(cx))),
+                    )
+                    .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+                    .child(
+                        Button::new("toolbar-migrate")
+                            .ghost()
+                            .small()
+                            .icon(gpui_kit::assets::IconName::FolderGit)
+                            .tooltip(lang.pick("迁移到 Git…", "Migrate to Git…"))
+                            .disabled(self.current_path.is_none() || self.busy)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_migrate_wizard(None, window, cx)
+                            })),
+                    )
+                    .child(div().w(px(1.)).h(px(22.)).bg(p.outline_variant))
+                    .child(
+                        Button::new("toolbar-theme")
+                            .ghost()
+                            .small()
+                            .icon(if p.dark {
+                                IconName::Sun
+                            } else {
+                                IconName::Moon
+                            })
+                            .tooltip(lang.pick("切换主题", "Toggle theme"))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_theme(cx))),
+                    )
+                    .child(
+                        Button::new("toolbar-language")
+                            .ghost()
+                            .small()
+                            .label(if lang == Lang::ZhCn { "中" } else { "EN" })
+                            .tooltip(lang.pick("切换语言", "Switch language"))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.toggle_language(window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("toolbar-settings")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Settings)
+                            .selected(self.page == Page::Settings)
+                            .tooltip(lang.pick("设置", "Settings"))
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.set_page(Page::Settings, cx)),
+                            ),
+                    )
+                    .into_any_element(),
             )
             .into_any_element()
     }
@@ -5732,7 +6231,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().is_dark());
-        let toolbar = self.render_toolbar(&p, cx);
+        let toolbar = self.render_toolbar(&p, window, cx);
         let sidebar = self.render_sidebar(&p, cx);
         let header = self.render_header(&p, cx);
         let page = self.render_page(&p, window, cx);
@@ -5753,6 +6252,8 @@ impl Render for AppView {
             Some(views::remote_browse::render(self, cx, &p))
         } else if self.name_prompt.is_some() {
             Some(views::name_prompt::render(self, cx, &p))
+        } else if self.migrate_wizard.is_some() {
+            Some(views::migrate::render(self, cx, &p))
         } else if self.confirm.is_some() {
             Some(views::confirm::render(self, cx, &p))
         } else if self.svn_setup_needed {
@@ -5996,6 +6497,7 @@ pub enum TaskKind {
     Switch,
     Merge,
     Cleanup,
+    Migrate,
 }
 
 impl TaskKind {
@@ -6008,6 +6510,7 @@ impl TaskKind {
             TaskKind::Switch => lang.pick("切换分支", "Switch"),
             TaskKind::Merge => lang.pick("合并", "Merge"),
             TaskKind::Cleanup => lang.pick("清理", "Cleanup"),
+            TaskKind::Migrate => lang.pick("迁移到 Git", "Migrate to Git"),
         }
     }
 }
@@ -6042,6 +6545,39 @@ pub(crate) fn parse_positive_revision(input: &str) -> Option<u64> {
         return None;
     }
     value.parse::<u64>().ok().filter(|r| *r > 0)
+}
+
+/// 造一个带占位文案与初值的迁移向导输入框。
+fn wizard_field(
+    value: &str,
+    placeholder: &'static str,
+    window: &mut Window,
+    cx: &mut Context<AppView>,
+) -> Entity<InputState> {
+    let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+    if !value.is_empty() {
+        input.update(cx, |state, cx| {
+            state.set_value(value.to_string(), window, cx)
+        });
+    }
+    input
+}
+
+/// 迁移目标建议值：本地工作副本取其同级 `<目录名>-git`；URL 留空让用户自己选。
+pub(crate) fn suggested_target(source: &str) -> String {
+    let path = std::path::Path::new(source.trim());
+    if !path.is_dir() {
+        return String::new();
+    }
+    let name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .map(|n| format!("{n}-git"))
+        .unwrap_or_else(|| "migration-git".into());
+    match path.parent() {
+        Some(parent) => parent.join(name).display().to_string(),
+        None => name,
+    }
 }
 
 /// 移动目标：允许绝对路径或工作副本相对路径，但任何一段都不能是 `.svn`。
@@ -6856,6 +7392,16 @@ fn project_item(
                 let _ = remove.update(cx, |this, cx| this.remove_project(&path, cx));
             });
 
+        let (migrate, migrate_path) = path_for(&view);
+        let migrate = PopupMenuItem::new(lang.pick("迁移到 Git…", "Migrate to Git…"))
+            .icon(gpui_kit::assets::IconName::GitBranch)
+            .on_click(move |_, window, cx| {
+                let path = migrate_path.clone();
+                let _ = migrate.update(cx, |this, cx| {
+                    this.open_migrate_wizard(Some(path), window, cx)
+                });
+            });
+
         let submenu_label = lang.pick("移动到分组", "Move to group").to_string();
         let submenu_path = menu_path.clone();
         let submenu_view = view.clone();
@@ -6889,6 +7435,7 @@ fn project_item(
                 menu
             })
             .separator()
+            .item(migrate)
             .item(remove)
     })
     .into_any_element()

@@ -49,7 +49,7 @@ Select Add remote copy to open Checkout. Enter the repository URL and a local fo
 
 ## Interface overview
 
-- **Toolbar:** page navigation (Workspace, Log, Properties, Update, Commit, Stash, Blame), Refresh, open in file manager, open in the configured editor, terminal, theme toggle, language toggle, and Settings. Opening a file uses the system text editor (Notepad on Windows, TextEdit on macOS) unless a developer editor is configured.
+- **Toolbar (also the window title bar):** page navigation (Workspace, Log, Properties, Update, Commit, Stash, Blame), Refresh, open in file manager, open in the configured editor, terminal, theme toggle, language toggle, and Settings. Opening a file uses the system text editor (Notepad on Windows, TextEdit on macOS) unless a developer editor is configured. The whole row is drawn by the app: drag an empty area to move the window, double-click to zoom it per system preference; the macOS traffic lights sit inside the left end of the toolbar, and Windows and Linux get app-drawn minimize, maximize and close buttons at the right end (on Linux this requires client-side decorations, otherwise the window manager keeps drawing its own title bar).
 - **Sidebar:** opened workspaces with the current one highlighted, plus Add local copy and Add remote copy.
 - **Header:** repository name and current page, the active revision, progress text while an operation runs, and any error with a dismiss button.
 - **Content:** the selected page.
@@ -126,7 +126,7 @@ The Stash page lists Working copy stashes and Unversioned snapshots separately. 
 
 ## Branching and merging
 
-The toolbar offers Branch / Tag…, Switch to branch… and Merge…, each opening as a dialog overlay instead of a dedicated page.
+The toolbar offers Branch / Tag…, Switch to branch… and Merge…, each opening as a dialog overlay instead of a dedicated page. The migration icon, in its own group to the right of Cleanup, opens the SVN→Git wizard.
 
 - **Create branch / tag**: enter a name (it must not contain `/`, `\`, `@` or whitespace); the target preview line shows the `branches/` or `tags/` path that will be created. The source revision may stay empty for HEAD, and a log message is required. When creating a branch you can tick "Switch working copy to the new branch"; the switch then lists the changed files.
 - **Switch**: enter the target branch URL (an absolute local path also works for file:// repositories) and run svn switch; the result lists the changed files.
@@ -200,3 +200,4 @@ wait for or cancel a running commit, update or checkout first.
 - File history and revision diff viewers are not provided; the Log page lists revisions and changed paths.
 - Stashes cover whole files only; individual text hunks are not selectable.
 - File filter rules are stored but do not hide or exclude files.
+- The SVN→Git migration is one-way and writes a local repository only: it never pushes, needs no Git credentials, linearizes merge history, and does not convert `svn:externals`. See [Migrating an SVN repository to Git](migration-to-git.md).

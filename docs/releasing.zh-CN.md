@@ -7,8 +7,8 @@
 1. 从干净的 `main` 开始，确认当前版本。
 2. 编写 `docs/releases/vX.Y.Z.md` 与对应的简体中文译文 `docs/releases/vX.Y.Z.zh-CN.md`。
 3. 将 `gpui-app/Cargo.toml` 与 `crates/svn-core/Cargo.toml` 的版本号都改为 `X.Y.Z`。
-
-4. 检查改动并运行本地校验：
+4. 把 `README.md` 与 `README.cn.md` 里的「当前正式版本」行指向新的发布说明。
+5. 检查改动并运行本地校验：
 
    ```sh
    cargo fmt --manifest-path crates/svn-core/Cargo.toml -- --check
@@ -17,9 +17,9 @@
    cargo test --manifest-path gpui-app/Cargo.toml
    ```
 
-   需要本机存在 `svn` 与 `svnadmin`，否则集成测试会被跳过。
+   需要本机存在 `svn` 与 `svnadmin`，迁移相关用例还需要 `git`，否则这些集成测试会被跳过。
 
-5. 提交并推送到 `main`。
+6. 提交并推送到 `main`。
 
 ## 2. 构建草稿
 

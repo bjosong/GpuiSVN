@@ -1,6 +1,6 @@
 [package]
 name = "svn-core"
-version = "1.7.0"
+version = "1.8.0"
 description = "GpuiSVN SVN CLI integration core (framework independent)"
 edition = "2021"
 license = "MIT"
