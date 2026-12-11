@@ -394,6 +394,8 @@ mod tests {
         assert_eq!(candidates, vec![PathBuf::from("/opt/custom/bin/git")]);
     }
 
+    // 用例把 `:` 拼成的 PATH 喂给按宿主平台切分的 split_paths，Windows 上切不开，只能在类 Unix 上验。
+    #[cfg(unix)]
     #[test]
     fn macos_candidates_prefer_path_then_system_git() {
         let candidates = git_executable_candidates(None, "macos", |key| {

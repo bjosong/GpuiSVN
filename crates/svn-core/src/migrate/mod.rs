@@ -1441,7 +1441,21 @@ mod tests {
             svn(&["add", "trunk", "branches", "tags"], &wc);
             svn(&["commit", "-m", "layout", "--username", "alice"], &wc);
             std::fs::write(wc.join("trunk/README.md"), "one\ntwo\n").unwrap();
-            svn(&["propset", "svn:executable", "*", "trunk/src/lib.rs"], &wc);
+            // Windows 的 svn 会在 CRT 层展开裸 `*`，值会变成路径列表；与 set_property 一样走 --file。
+            let executable_value = fixture.root.join("svn-executable-value");
+            std::fs::write(&executable_value, "*").unwrap();
+            let executable_value = executable_value.to_string_lossy().into_owned();
+            svn(
+                &[
+                    "propset",
+                    "--file",
+                    &executable_value,
+                    "--",
+                    "svn:executable",
+                    "trunk/src/lib.rs",
+                ],
+                &wc,
+            );
             svn(&["propset", "svn:ignore", "target", "trunk/src"], &wc);
             svn(&["commit", "-m", "tweak", "--username", "alice"], &wc);
             svn(
