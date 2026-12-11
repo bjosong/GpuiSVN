@@ -33,36 +33,9 @@ use crate::views;
 /// 顶栏高度，同时是 macOS 红绿灯垂直居中的依据（见 `main.rs` 的 `traffic_light_position`）。
 pub const TOOLBAR_HEIGHT: Pixels = px(56.);
 
-/// 顶栏子项间距（`gap_3`）。
-const TOOLBAR_GAP: f32 = 12.;
-
-/// header 的左右内边距（`px_4`），强调条因此落在「侧栏右边界 + 16」。
-const HEADER_SIDE_PADDING: f32 = 16.;
-
-/// 品牌区与窗口按钮之间的额外间距：TitleBar 的左留白按按钮尺寸取整（macOS 红绿灯占满 80），
-/// 直接接着排 logo 会贴得太紧，故在品牌框内左侧再留出一段（`w()` 含内边距，不影响导航对齐）。
+/// 品牌区与窗口按钮之间的额外间距：TitleBar 的左留白按按钮尺寸取整（macOS 红绿灯占到 77pt），
+/// 直接接着排 logo 会贴得太紧，故在品牌框内左侧再留出一段。
 const BRAND_LEADING_GAP: f32 = 12.;
-
-/// TitleBar 为窗口按钮让出的顶栏左侧宽度：macOS 是红绿灯 80，其他平台 12；Linux 客户端装饰下
-/// 左端还会先排一排窗口按钮（每个宽 `TITLE_BAR_HEIGHT` = 34）。组件里这些值是私有常量，此处按
-/// gpui-component 0.11.0 的实现复刻，用于把顶栏元素对齐到内容区。
-fn title_bar_leading_inset(window: &Window, cx: &App) -> f32 {
-    let mut inset = if cfg!(target_os = "macos") { 80. } else { 12. };
-    #[cfg(target_os = "linux")]
-    if matches!(window.window_decorations(), Decorations::Client { .. }) {
-        let layout = cx
-            .button_layout()
-            .unwrap_or_else(WindowButtonLayout::linux_default);
-        inset += 34. * layout.left.iter().filter(|button| button.is_some()).count() as f32;
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = cx;
-    // 组件在全屏时给内层 bar 补了 `ps(rems(0.75))`，即再多让 12px。
-    if window.is_fullscreen() {
-        inset += 12.;
-    }
-    inset
-}
 
 gpui_kit::actions!(
     gpuisvn,
@@ -5601,12 +5574,7 @@ impl AppView {
         cx.notify();
     }
 
-    fn render_toolbar(
-        &mut self,
-        p: &Palette,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    fn render_toolbar(&mut self, p: &Palette, cx: &mut Context<Self>) -> AnyElement {
         let lang = self.lang();
         let open_editor_tooltip = self.editor_tooltip();
         let app_icon = if cx.theme().is_dark() {
@@ -5618,11 +5586,6 @@ impl AppView {
         for page in Page::toolbar_pages() {
             nav = nav.child(nav_item(page, page.title(lang), p, self.page == page, cx));
         }
-
-        // 导航项要和 header 的强调条同处一条垂直线：强调条起点 = 侧栏右边界 + header 的 `px_4`，
-        // 顶栏内容起点则被 TitleBar 的窗口按钮留白推右，两者之差减去一项间距就是品牌区宽度。
-        let nav_x = self.cfg.sidebar_width + HEADER_SIDE_PADDING;
-        let brand_width = px((nav_x - TOOLBAR_GAP - title_bar_leading_inset(window, cx)).max(104.));
 
         // TitleBar 负责拖拽移窗、双击缩放与各平台的窗口按钮；它的样式覆盖只写颜色和
         // 尺寸，左右内边距留给组件（macOS 要空出红绿灯，Windows 要把按钮排在末尾）。
@@ -5641,7 +5604,7 @@ impl AppView {
                     .pr_3()
                     .child(
                         h_flex()
-                            .w(brand_width)
+                            .flex_none()
                             .items_center()
                             .gap_2()
                             .pl(px(BRAND_LEADING_GAP))
@@ -6231,7 +6194,7 @@ impl AppView {
 impl Render for AppView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = palette(cx.theme().is_dark());
-        let toolbar = self.render_toolbar(&p, window, cx);
+        let toolbar = self.render_toolbar(&p, cx);
         let sidebar = self.render_sidebar(&p, cx);
         let header = self.render_header(&p, cx);
         let page = self.render_page(&p, window, cx);
