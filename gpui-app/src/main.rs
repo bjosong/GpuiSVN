@@ -1,3 +1,6 @@
+// Windows 上默认是控制台子系统，从快捷方式启动会先弹一个终端窗口并驻留到退出。
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 mod config;
 mod conflict;
