@@ -25,10 +25,6 @@ Applies to the current source. Updated: 2026-11-26.
 - [Troubleshooting](#troubleshooting)
 - [Feature boundaries](#feature-boundaries)
 
-![Workspace with the project sidebar, file status list, and diff preview](images/screenshots/en-workspace-light.png)
-
-Screenshots use fictional projects, paths, and diffs.
-
 ## Getting started
 
 ### Install SVN

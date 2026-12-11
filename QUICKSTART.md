@@ -8,10 +8,6 @@ Applies to the current source. Updated: 2026-11-26.
 
 Confirm the project and file status first, review the diff, and commit only what belongs to the current task. Refresh, Update, Commit, and Revert have different effects.
 
-![Workspace with the project sidebar, file status list, and diff preview](docs/images/screenshots/en-workspace-light.png)
-
-Screenshots use fictional projects, paths, and diffs.
-
 ## Contents
 
 - [Prepare SVN and open a working copy](#prepare-svn-and-open-a-working-copy)

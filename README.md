@@ -10,8 +10,6 @@ It is written natively in Rust with GPUI, calls the local SVN CLI, and keeps the
 
 ![GpuiSVN application interface](docs/images/screenshots/en-workspace-light.png)
 
-Screenshots use fictional projects, paths, and diffs; no real repository or personal data is shown.
-
 Current stable version: **1.8.0**. See the [release notes](docs/releases/v1.8.0.md) and [release workflow](docs/releasing.md).
 
 ## Highlights

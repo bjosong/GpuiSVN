@@ -47,7 +47,7 @@ Codex 等代码代理应先阅读 [AGENTS.md](AGENTS.md)，其中记录了回答
 - 简体中文译文保存在同目录的 `.zh-CN.md` 文件中，双方提供语言切换链接。中文文档优先链接已有中文对应版本。
 - 英文 README 为 `README.md`，简体中文版为 `README.cn.md`；其他简体中文文档继续使用 `.zh-CN.md`。繁体中文、日文、韩文版本已于 2026-12-07 停用，未经维护决定不要重新引入。
 - 同步维护受影响译文及对应的章节锚点，翻译技术记录时保留历史数据和验证边界。
-- 截图统一放在 `docs/images/screenshots/`，并按文档语言配对：`en-*` 显示英文界面，`zh-CN-*` 显示简体中文界面；宽度保持 1440 px，浅色和深色一起重拍。`GPUISVN_DATA_DIR` 用于隔离截图用的配置，`GPUISVN_DEBUG` 配合 `GPUISVN_DEBUG_PAGE`、`GPUISVN_DEBUG_FILE` 可打开指定页面和文件。截图只使用虚构仓库与路径，禁止截取真实工作副本。
+- 文档只保留一张截图：`docs/images/screenshots/en-workspace-light.png`，宽 1440 px 的浅色工作区界面，由 `README.md` 与 `README.cn.md` 顶部共用。`QUICKSTART.md` 与用户手册不放图，深色界面截图不再维护。重拍时用 `GPUISVN_DATA_DIR` 隔离配置，`GPUISVN_DEBUG` 配合 `GPUISVN_DEBUG_PAGE`、`GPUISVN_DEBUG_FILE` 可打开指定页面和文件。截图只使用虚构仓库与路径，禁止截取真实工作副本。
 
 ## 提交信息
 

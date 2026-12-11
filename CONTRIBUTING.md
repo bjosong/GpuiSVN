@@ -47,7 +47,7 @@ Performance measurements live in the [performance optimization record](docs/perf
 - Keep Simplified Chinese translations in sibling `.zh-CN.md` files and provide reciprocal language links. Chinese documents should link to Chinese counterparts where available.
 - The English README is `README.md`; its Simplified Chinese counterpart is `README.cn.md`. Other Simplified Chinese documents use `.zh-CN.md`. Traditional Chinese, Japanese, and Korean localizations were retired on 2026-12-07; do not reintroduce them without a decision to maintain those languages.
 - Update the English and Simplified Chinese documents together, including language-specific heading links. Preserve historical benchmark data and validation limits when translating technical records.
-- Screenshots live in `docs/images/screenshots/` and match the document language: `en-*` shows the English interface and `zh-CN-*` the Simplified Chinese one. Keep them 1440 px wide and retake both themes together. `GPUISVN_DATA_DIR` isolates the settings used for the capture, and `GPUISVN_DEBUG` with `GPUISVN_DEBUG_PAGE` and `GPUISVN_DEBUG_FILE` opens a chosen page and file. Use fictional repositories and paths; never capture a real working copy.
+- The docs carry a single screenshot: `docs/images/screenshots/en-workspace-light.png`, a 1440 px wide light-theme workspace view shared by the top of `README.md` and `README.cn.md`. `QUICKSTART.md` and the user guides have no images, and dark-theme captures are not maintained. Retake it with `GPUISVN_DATA_DIR` isolating the settings, and `GPUISVN_DEBUG` with `GPUISVN_DEBUG_PAGE` and `GPUISVN_DEBUG_FILE` opening a chosen page and file. Use fictional repositories and paths; never capture a real working copy.
 
 ## Commit messages
 
