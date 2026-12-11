@@ -264,6 +264,8 @@ pub struct AppView {
     /// 最近一次读取到的系统代理，仅用于设置页展示。
     pub proxy_detected: Option<svn_core::svn::SystemProxy>,
     pub runtime: Option<svn_core::svn::SvnRuntimeInfo>,
+    /// 启动探测成功后需要恢复上次工作副本，仅消费一次。
+    pub startup_restore_pending: bool,
     pub svn_setup_needed: bool,
     pub svn_setup_error: Option<String>,
 
@@ -475,6 +477,7 @@ impl AppView {
             proxy_password,
             proxy_detected: None,
             runtime: None,
+            startup_restore_pending: false,
             svn_setup_needed: false,
             svn_setup_error: None,
             prop_search,
@@ -559,11 +562,10 @@ impl AppView {
             );
         }
 
-        // Probe the SVN runtime, then restore the last workspace.
+        // Probe the SVN runtime first; the workspace restore is deferred to
+        // apply_svn_executable so commands never race the bare "svn" default.
+        this.startup_restore_pending = this.current_path.is_some();
         this.apply_svn_executable(None, cx);
-        if this.current_path.is_some() {
-            this.refresh_workspace(cx);
-        }
         // 启动后台检查一次 GitHub 更新；离线或限流不打扰，仅设置页可见失败。
         this.check_for_updates(window, cx);
 
@@ -3165,7 +3167,13 @@ impl AppView {
                             this.lang().pick("已启用 SVN", "SVN ready"),
                             version
                         ));
-                        if explicit && this.current_path.is_some() && !this.loading {
+                        // 探测成功后再恢复工作副本，避免抢在未解析出可执行路径时发命令；
+                        // 启动探测只消费一次，后续设置页重试不重复触发。
+                        let restore_pending = std::mem::take(&mut this.startup_restore_pending);
+                        if (explicit || restore_pending)
+                            && this.current_path.is_some()
+                            && !this.loading
+                        {
                             this.refresh_workspace(cx);
                         }
                     }
