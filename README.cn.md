@@ -16,7 +16,9 @@ GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、
 
 - **原生跨平台**：同一套 Rust/GPUI 应用运行于 Windows、macOS 和 Linux，源码采用 MIT 许可证；提供浅色／深色主题与简体中文、英文界面。
 - **多工作副本**：侧栏保留已打开的工作副本，可随时切换。
-- **集中审阅变更**：按变更、未跟踪、冲突、缺失筛选，支持路径搜索；选择文件即可查看文本差异。
+- **集中审阅变更**：按变更、未跟踪、冲突、缺失筛选，支持路径搜索；选择文件即可查看文本差异或图片预览。
+- **图片预览**：PNG、JPEG、GIF、WebP、BMP、ICO、SVG、AVIF 直接渲染工作副本内容；日志与更新结果按所选修订取图，删除路径回退到上一个修订。
+- **外部工具**：用自选编辑器打开文件；文本差异无法呈现的图片与二进制变化，可在日志页与更新页把两个修订交给外部比对工具。
 - **选择提交**：在 Commit 页逐个勾选文件、全选或清空，填写提交说明后提交。
 - **检出与更新**：按仓库地址和本地目录检出；更新前检查待更新版本，更新后查看变更文件。
 - **冲突处理**：查看文本、属性与树冲突；文本冲突可逐块合并、整文件取本地或仓库版本，或在应用内编辑合并结果。
@@ -28,20 +30,20 @@ GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、
 
 ## 与 Cornerstone 的功能对照
 
-GpuiSVN 适合以工作副本审阅、选择提交和临时保存修改为主的日常工作。涉及图片差异比较或删除分支／标签时，需要结合其他 SVN 工具。
+GpuiSVN 适合以工作副本审阅、选择提交和临时保存修改为主的日常工作。涉及图片并排差异比较或删除分支／标签时，需要结合其他 SVN 工具。
 
 | 能力 | GpuiSVN 当前实现 | Cornerstone 4 官方介绍 |
 | --- | --- | --- |
 | 平台 | Windows、macOS、Linux | macOS |
 | 工作副本与提交 | 工作区侧栏、状态筛选、按文件选择提交 | 工作副本浏览、提交时审阅差异 |
-| 文本与图片 | 仅文本差异 | 文本与图片差异比较 |
+| 文本与图片 | 文本差异，外加按修订显示的单张图片预览（PNG、JPEG、GIF、WebP、BMP、ICO、SVG、AVIF） | 文本与图片差异比较 |
 | 历史 | 提交日志与变更路径、逐行追溯 | Log、Timeline、逐行 Annotations |
 | 临时保存修改 | 整文件补丁暂存与未纳管文件快照 | Shelving、Checkpointing |
 | 分支合并 | 创建分支／标签、Switch、按版本区间或分支合并（支持预览与未合并版本推算） | 多种合并策略与变更预览 |
 
 对照依据：[Cornerstone 官方功能介绍](https://cornerstone.assembla.com/)与 [Shelving／Checkpointing 指南](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html)，核对日期为 2026-10-17。以上为公开文档与当前源码的功能对照，未进行两款客户端的性能实测。
 
-GpuiSVN 不提供图片版本差异比较。本地暂存基于应用保存的补丁与未纳管文件快照，不与 SVN 原生 Shelf 互通，也不提供 Cornerstone 式的多版本 Checkpoint 管理。
+GpuiSVN 一次只显示一个修订的图片，不做两个版本并排比对，也不计算像素差异。需要并排查看时交给配置的外部比对工具，两个修订按原始字节导出给它。本地暂存基于应用保存的补丁与未纳管文件快照，不与 SVN 原生 Shelf 互通，也不提供 Cornerstone 式的多版本 Checkpoint 管理。
 
 Switch 与 Merge 已提供应用内界面；删除分支／标签和 svn:mergeinfo 可视化仍需命令行或其他客户端。
 
@@ -115,7 +117,7 @@ crates/svn-core/
                         参数构造、结果解析、状态、属性与冲突
   src/git/              Git 可执行文件探测与 fast-import 管道
   src/migrate/          迁移规划、导入流、断点进度与报告
-scripts/                打包脚本（macOS DMG、Linux deb/tar.gz、Windows zip）
+scripts/                打包脚本（macOS DMG、Linux deb/tar.gz、Windows setup.exe/zip）
 .github/workflows/      Rust CI 与发布流水线
 ```
 

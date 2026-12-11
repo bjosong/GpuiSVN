@@ -45,7 +45,7 @@ Select Add remote copy to open Checkout. Enter the repository URL and a local fo
 
 ## Interface overview
 
-- **Toolbar (also the window title bar):** page navigation (Workspace, Log, Properties, Update, Commit, Stash, Blame), Refresh, open in file manager, open in the configured editor, terminal, theme toggle, language toggle, and Settings. Opening a file uses the system text editor (Notepad on Windows, TextEdit on macOS) unless a developer editor is configured. The whole row is drawn by the app: drag an empty area to move the window, double-click to zoom it per system preference; the macOS traffic lights sit inside the left end of the toolbar, and Windows and Linux get app-drawn minimize, maximize and close buttons at the right end (on Linux this requires client-side decorations, otherwise the window manager keeps drawing its own title bar).
+- **Toolbar (also the window title bar):** page navigation (Workspace, Log, Properties, Update, Commit, Stash, Blame), Refresh, open in file manager, open in the configured editor, terminal, the Branch / Tag, Switch to branch, Merge and Cleanup group, the Migrate to Git entry, theme toggle, language toggle, and Settings. Opening a file uses the system text editor (Notepad on Windows, TextEdit on macOS) unless a developer editor is configured. The whole row is drawn by the app: drag an empty area to move the window, double-click to zoom it per system preference; the macOS traffic lights sit inside the left end of the toolbar, and Windows and Linux get app-drawn minimize, maximize and close buttons at the right end (on Linux this requires client-side decorations, otherwise the window manager keeps drawing its own title bar).
 - **Sidebar:** opened workspaces with the current one highlighted, plus Add local copy and Add remote copy.
 - **Header:** repository name and current page, the active revision, progress text while an operation runs, and any error with a dismiss button.
 - **Content:** the selected page.
@@ -89,6 +89,7 @@ Only selected paths are committed. Unselected changes stay local.
 Open Update to compare the working copy with the repository.
 
 - **Check** runs a remote status query and lists incoming revisions, requesting up to 200 entries.
+- Selecting an incoming file previews that change first, including an image preview of the incoming revision.
 - **Update now** runs the update. The Update result lists the changed files, and the workspace refreshes.
 - If conflicts appear, resolve them before committing.
 
@@ -98,7 +99,11 @@ A failed check leaves update availability unknown; retry before assuming the wor
 
 Selecting a workspace file loads its diff on the right. The header shows the compared revisions, for example `r120 → r121`, and offers Stash file and Open file. Conflicted files show the conflict editor instead.
 
-Diffs are text based. Binary content has no line-by-line diff and may report unsupported display.
+Text files get a line-by-line diff. Image files (PNG, JPEG, GIF, WebP, BMP, ICO, SVG, AVIF) render the working-copy picture instead of a diff, and an image that cannot be decoded points to **Open with**. Directories and other binary content state that no text diff is available.
+
+The Log and Update pages reuse the same preview, taking file content from the revision being viewed rather than from disk. A deleted path cannot be read at its own revision, so the preview falls back to the previous revision; when neither revision resolves, the file is reported as unsupported.
+
+Only one revision is rendered at a time, and there is no in-app side-by-side view or pixel-difference report. On the Log and Update pages, the **Compare** action sends both revisions to the configured diff tool, exporting the raw bytes of each so image content is not corrupted.
 
 ## Conflicts
 
@@ -149,7 +154,7 @@ The Blame page accepts a workspace-relative path and lists the revision, author,
 
 - **Appearance:** Light or Dark theme, and Simplified Chinese or English interface.
 - **Open with:** the system text editor (Notepad on Windows, TextEdit on macOS), VS Code, Cursor, Sublime Text, Zed, IntelliJ IDEA, or a custom command. The file path is appended to the command; an unavailable editor falls back to the system default and the settings page shows a warning.
-- **External compare:** Beyond Compare, KDiff3, Meld, WinMerge, or P4Merge, or a custom executable path. Once configured, the diff headers in the Workspace, Log, and Conflict views get a "Compare" button that opens the selected file in the tool. Working-copy diffs compare BASE against the live file; revision diffs export both revisions; text conflicts open a three-pane merge with BASE, local, and repository (Beyond Compare writes the merged result back to the working copy). A Test button launches the tool with a sample pair.
+- **External compare:** **Built-in only**, Beyond Compare, or a custom executable path. KDiff3, Meld, WinMerge, and P4Merge are listed but stay disabled until they are verified. When a tool is selected and detected, the diff headers on the Workspace, Log, Update, and Conflict views show a **Compare** button. Working-copy diffs compare BASE against the live file; Log and Update revision diffs export each revision as raw bytes, so image and binary content survives the export, and files added or deleted in that revision export as empty placeholders. Text conflicts open a three-pane merge with BASE, local, and repository (Beyond Compare writes the merged result back to the working copy). Enter the executable under **Custom path** and select Save when a preset is not found; **Test** launches the tool with a sample pair.
 - **SVN settings:** detected version and path, custom executable, Detect, and Apply.
 - **Network proxy:** Off, Automatic (read the macOS, Windows, or GNOME system proxy, falling back to `https_proxy`/`http_proxy`), or Manual. Manual proxy passwords are stored in the OS secret store.
 - **Log:** default number of revisions loaded by the Log page.
@@ -192,7 +197,7 @@ wait for or cancel a running commit, update or checkout first.
 ## Feature boundaries
 
 - Merging has no `svn:mergeinfo` visualization or automatic tree-conflict handling; deleting branches or tags requires the CLI or another client.
-- Images are not previewed or compared.
+- Image previews show one revision at a time; there is no in-app side-by-side view or pixel-difference report, so side-by-side review needs the external compare tool.
 - File history and revision diff viewers are not provided; the Log page lists revisions and changed paths.
 - Stashes cover whole files only; individual text hunks are not selectable.
 - File filter rules are stored but do not hide or exclude files.

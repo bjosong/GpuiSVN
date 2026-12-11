@@ -4,7 +4,7 @@ English | [简体中文](QUICKSTART.zh-CN.md)
 
 From opening a working copy to a reviewed commit. The [user guide](docs/user-guide.md) covers every page in more detail.
 
-Applies to the current source. Updated: 2026-11-26.
+Applies to the current source. Updated: 2026-12-11.
 
 Confirm the project and file status first, review the diff, and commit only what belongs to the current task. Refresh, Update, Commit, and Revert have different effects.
 
@@ -16,6 +16,7 @@ Confirm the project and file status first, review the diff, and commit only what
 - [Select files and commit](#select-files-and-commit)
 - [Resolve conflicts](#resolve-conflicts)
 - [Stash unfinished work](#stash-unfinished-work)
+- [Create branches and merge them](#create-branches-and-merge-them)
 - [Inspect properties](#inspect-properties)
 - [Browse the log and run blame](#browse-the-log-and-run-blame)
 - [Configure the application](#configure-the-application)
@@ -44,7 +45,7 @@ Select Add remote copy to open Checkout. Enter the repository URL and a local fo
 
 The status badges show counts for Changed, Unversioned, Conflicted, and Missing, plus All. Select a badge to filter the list, or type in the search box to match paths.
 
-Selecting a file loads its diff on the right. The header shows the compared revisions, for example `r120 → r121`.
+Selecting a file loads its diff on the right. The header shows the compared revisions, for example `r120 → r121`. Image files render the picture instead of a diff.
 
 | Status | Meaning | Available actions |
 | --- | --- | --- |
@@ -58,7 +59,7 @@ Selecting a file loads its diff on the right. The header shows the compared revi
 
 Row buttons act on a single file. Revert changes discards uncommitted local changes and does not rewrite repository history. Delete unversioned file removes the local target without using the recycle bin.
 
-The toolbar, which also serves as the window title bar, provides Refresh, open in folder, VS Code, and terminal shortcuts, theme and language toggles, and Settings. The open-in shortcuts use macOS applications.
+The toolbar, which also serves as the window title bar, provides Refresh, open in folder, VS Code, and terminal shortcuts, the Branch / Tag, Switch to branch, Merge, and Cleanup group, the Migrate to Git entry, theme and language toggles, and Settings. The open-in shortcuts use macOS applications.
 
 ## Update before committing
 
@@ -98,6 +99,17 @@ Stashes are stored in local application data and belong to the workspace path. T
 
 Open Stash to apply or delete records. Working copy stashes and unversioned snapshots are listed separately. Stash records use fixed labels; the current version does not name them individually or stash individual text hunks.
 
+## Create branches and merge them
+
+Branch, tag, Switch, and Merge open as dialogs from the toolbar; none of them is a separate page.
+
+1. **Branch / Tag**: pick Branch or Tag, enter a name without path separators, `@`, or whitespace, optionally set a source revision (empty means HEAD), and write the commit message. The preview line shows the `branches/` or `tags/` path that will be created. Only Branch offers the "Switch working copy to the new branch" tick box.
+2. **Switch**: enter the target branch URL, or use Pick branch… to choose from the repository layout, then confirm. The result lists the changed files.
+3. **Merge**: choose **All eligible from branch**, which derives the unmerged revisions from `svn:mergeinfo`, or **Range of revisions** for an explicit start and end. Select Preview before Apply; the dialog reports how many files the dry run would change, flags conflicts it expects, or states that there is nothing to merge.
+4. A merge changes the working copy only. Review the diff, resolve conflicts, then commit.
+
+Deleting a branch or tag (`svn rm` on a URL) and reading `svn:mergeinfo` as a graph still require the command line or another client. To convert a repository to Git instead of merging it, see [Migrating an SVN repository to Git](docs/migration-to-git.md).
+
 ## Inspect properties
 
 The Properties page shows a project tree and a recursive search box. Selecting a file or directory displays its revision, schedule, size, and link target, and lists its SVN properties.
@@ -113,6 +125,8 @@ The Blame page takes a workspace-relative path, such as `src/main.rs`, and lists
 ## Configure the application
 
 - **Appearance:** switch between light and dark themes, and between Simplified Chinese and English.
+- **Open with:** the system default, VS Code, Cursor, Sublime Text, Zed, IntelliJ IDEA, or a custom command. The file path is appended to the command; an unavailable editor falls back to the system default.
+- **External compare:** Built-in only, Beyond Compare, or a custom executable path (the other presets are still unverified). When a tool is detected, the diff headers on the Workspace, Log, Update, and Conflict views show Compare, which opens both sides in that tool — the practical route for image and binary changes.
 - **SVN settings:** inspect the detected executable, set a custom path, and run Detect and Apply.
 - **Log:** set the default number of loaded revisions.
 - **File filters:** rules are saved locally. They do not modify `svn:ignore` or `svn:global-ignores`.
@@ -128,6 +142,7 @@ The Blame page takes a workspace-relative path, such as `src/main.rs`, and lists
 | Conflict after update | Resolve in the workspace, review the diff, then commit |
 | Authentication or certificate failure | Read the original error; approve exceptions only for trusted servers |
 | Stash not listed | Return to the workspace path where it was created; check application data |
+| Operation interrupted, working copy locked | Run Cleanup in the toolbar, which wraps `svn cleanup` |
 
 | Action | Command |
 | --- | --- |
@@ -141,6 +156,10 @@ The Blame page takes a workspace-relative path, such as `src/main.rs`, and lists
 | Add | `svn add` |
 | Revert | `svn revert` |
 | Resolve | `svn resolve` |
+| Branch or tag | `svn copy` |
+| Switch | `svn switch` |
+| Merge | `svn merge -r start:end` |
+| Cleanup | `svn cleanup` |
 
 When reporting a problem, include the application version, operating system, reproduction steps, expected result, and the complete error. Remove passwords, tokens, and sensitive repository URLs before sharing screenshots.
 

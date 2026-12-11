@@ -16,7 +16,9 @@ Current stable version: **1.8.0**. See the [release notes](docs/releases/v1.8.0.
 
 - **Native and cross-platform:** One Rust/GPUI application for Windows, macOS, and Linux, with MIT-licensed source, light and dark themes, and Simplified Chinese and English interface copy.
 - **Multiple working copies:** A persistent sidebar keeps the workspaces you have opened and switches between them.
-- **Review changes:** Filter by changed, unversioned, conflicted, or missing status, search for a path, and inspect a text diff before acting on the file.
+- **Review changes:** Filter by changed, unversioned, conflicted, or missing status, search for a path, and inspect a diff or an image preview before acting on the file.
+- **Image previews:** PNG, JPEG, GIF, WebP, BMP, ICO, SVG, and AVIF files render from the working copy. Log and update entries fetch the content of the revision being viewed, falling back to the previous revision for deleted paths.
+- **External tools:** Open files in your own editor, and on the Log and Update pages send both revisions to an external compare tool when a text diff cannot show the change.
 - **Selective commits:** Tick individual files on the Commit page, select or clear everything, and commit with one message.
 - **Checkout and update:** Check out a repository by URL and local folder, inspect incoming revisions before updating, and review which files the update changed.
 - **Conflict resolution:** Review text, property, and tree conflicts. Merge text blocks one by one, take the whole local or repository version, or edit the merged result in the app.
@@ -28,20 +30,20 @@ Current stable version: **1.8.0**. See the [release notes](docs/releases/v1.8.0.
 
 ## Comparison with Cornerstone
 
-GpuiSVN focuses on working-copy review, selective commits, and keeping unfinished changes. Image comparison and deleting branches or tags still require other SVN tools.
+GpuiSVN focuses on working-copy review, selective commits, and keeping unfinished changes. Side-by-side image comparison and deleting branches or tags still require other SVN tools.
 
 | Capability | GpuiSVN today | Cornerstone 4 official description |
 | --- | --- | --- |
 | Platforms | Windows, macOS, Linux | macOS |
 | Working copies and commits | Workspace sidebar, status filters, per-file selection | Working-copy browser, commit diff review |
-| Text and images | Text diffs only | Text and image comparison |
+| Text and images | Text diffs, plus a single-revision image preview (PNG, JPEG, GIF, WebP, BMP, ICO, SVG, AVIF) | Text and image comparison |
 | History | Commit log with changed paths, line blame | Log, Timeline, line annotations |
 | Save unfinished changes | Whole-file stashes and unversioned snapshots | Shelving, Checkpointing |
 | Branch merging | Branch/tag creation, Switch, merge by revision range or unmerged branch revisions, with preview | Multiple merge strategies and change previews |
 
 Sources: [Cornerstone features](https://cornerstone.assembla.com/) and its [Shelving / Checkpointing guide](https://cornerstone.assembla.com/cornerstone/helpbook/pages/working/shelving.html), checked on 2026-10-17. This compares official documentation with the current GpuiSVN source; it is not a performance benchmark between the two clients.
 
-GpuiSVN does not compare image revisions. Local stashes store patches and unversioned file content in the application; they do not interoperate with native SVN shelves or provide Cornerstone-style versioned checkpoints.
+GpuiSVN shows one revision of an image at a time; it does not place two revisions side by side or report pixel differences. Side-by-side review moves to the configured external compare tool, which receives both revisions as raw bytes. Local stashes store patches and unversioned file content in the application; they do not interoperate with native SVN shelves or provide Cornerstone-style versioned checkpoints.
 
 Switch and Merge now have in-app dialogs; deleting branches or tags and visualizing `svn:mergeinfo` still require the command line or another client.
 
@@ -115,7 +117,7 @@ crates/svn-core/
                         arguments, parsing, status, properties, conflicts
   src/git/              Git executable detection and the fast-import pipe
   src/migrate/          Migration planning, import stream, progress, report
-scripts/                Packaging for macOS DMG, Linux deb/tar.gz, Windows zip
+scripts/                Packaging for macOS DMG, Linux deb/tar.gz, Windows setup.exe/zip
 .github/workflows/      Rust CI and release workflows
 ```
 
