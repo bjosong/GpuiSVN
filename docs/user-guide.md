@@ -99,11 +99,11 @@ A failed check leaves update availability unknown; retry before assuming the wor
 
 Selecting a workspace file loads its diff on the right. The header shows the compared revisions, for example `r120 → r121`, and offers Stash file and Open file. Conflicted files show the conflict editor instead.
 
-Text files get a line-by-line diff. Image files (PNG, JPEG, GIF, WebP, BMP, ICO, SVG, AVIF) render the working-copy picture instead of a diff, and an image that cannot be decoded points to **Open with**. Directories and other binary content state that no text diff is available.
+Text files get a line-by-line diff rendered in the diff view, which toggles between inline and split layouts, highlights code by file extension, and scrolls long lines horizontally. Image files (PNG, JPEG, GIF, WebP, BMP, ICO, SVG, AVIF) render the working-copy picture instead of a diff, and an image that cannot be decoded points to **Open with**. Directories and other binary content state that no text diff is available.
 
 The Log and Update pages reuse the same preview, taking file content from the revision being viewed rather than from disk. A deleted path cannot be read at its own revision, so the preview falls back to the previous revision; when neither revision resolves, the file is reported as unsupported.
 
-Only one revision is rendered at a time, and there is no in-app side-by-side view or pixel-difference report. On the Log and Update pages, the **Compare** action sends both revisions to the configured diff tool, exporting the raw bytes of each so image content is not corrupted.
+Images render one revision at a time; there is no in-app side-by-side picture view or pixel-difference report. On the Log and Update pages, the **Compare** action sends both revisions to the configured diff tool, exporting the raw bytes of each so image content is not corrupted.
 
 ## Conflicts
 

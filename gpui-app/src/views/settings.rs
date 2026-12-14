@@ -1,7 +1,6 @@
 use gpui_kit::assets::IconName as AssetIconName;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::input::{Input, Textarea};
-use gpui_kit::component::switch::Switch;
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::{
     button::Button, ActiveTheme as _, Icon, IconName, Selectable as _, Sizable as _,
@@ -645,30 +644,6 @@ pub fn render(
                             .on_click(cx.listener(|this, _, _, cx| this.save_filter_rules(cx))),
                     ),
             ),
-        p,
-    ));
-
-    // Experimental
-    let experimental_entity = cx.entity().downgrade();
-    content = content.child(setting_card(
-        lang.pick("实验性功能", "Experimental"),
-        v_flex().gap_3().child(setting_row(
-            lang.pick("新 Diff 视图", "New diff view"),
-            lang.pick(
-                "用 GPUI Diff 组件渲染工作区与日志差异，支持行内 / 并排切换；解析失败时自动回退到原视图。",
-                "Render workspace and log diffs with the GPUI Diff component, with inline / split toggle; falls back to the original view when parsing fails.",
-            ),
-            Switch::new("experimental-diff")
-                .checked(this.cfg.experimental_features)
-                .on_click(move |checked, _window, app| {
-                    let on = *checked;
-                    let _ = experimental_entity.update(app, move |this, cx| {
-                        this.set_experimental_features(on, cx);
-                    });
-                })
-                .into_any_element(),
-            p,
-        )),
         p,
     ));
 

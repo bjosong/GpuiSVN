@@ -18,7 +18,7 @@ pub enum ConflictMode {
 pub enum ConflictSide {
     Local,
     Incoming,
-    /// 实验性组件交互提供第三种逐块选择：本地段与仓库段依次拼接。
+    /// Diff 组件交互提供第三种逐块选择：本地段与仓库段依次拼接。
     Both,
 }
 

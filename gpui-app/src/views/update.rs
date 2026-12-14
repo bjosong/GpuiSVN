@@ -721,7 +721,7 @@ fn diff_pane(
         );
     }
 
-    if this.cfg.experimental_features && this.update_diff_state.is_some() {
+    if this.update_diff_state.is_some() {
         header = header.child(
             Button::new("update-diff-split-toggle")
                 .ghost()
@@ -743,7 +743,7 @@ fn diff_pane(
     }
 
     let scroll = this.update_diff_scroll.clone();
-    // 实验性 Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
+    // Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
     let mut diff_owns_scrollbar = false;
     let mut body = v_flex()
         .id("update-diff-scroll")

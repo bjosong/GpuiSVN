@@ -102,7 +102,7 @@ pub struct AppView {
     /// 本地文件是否存在、可用系统方式打开。
     pub preview_can_open: bool,
     pub diff_scroll: UniformListScrollHandle,
-    /// 回退虚拟列表的横向滚动句柄（实验性 Diff 组件自带横向滚动）。
+    /// 回退虚拟列表的横向滚动句柄（Diff 组件自带横向滚动）。
     pub diff_h_scroll: ScrollHandle,
     /// 工作区/提交/属性三个文件列表的滚动条句柄（uniform_list 不自绘滚动条）。
     pub workspace_scroll: UniformListScrollHandle,
@@ -113,14 +113,14 @@ pub struct AppView {
     pub diff_request: Option<String>,
     /// 仍在运行的 `svn diff` 的中止句柄，切换文件/点取消时可立即终止。
     pub diff_task: Option<tokio::task::AbortHandle>,
-    /// 实验性渲染：gpui-component Diff 视图状态；`None` 表示回退旧虚拟列表。
+    /// Diff 组件视图状态；`None` 表示回退旧虚拟列表。
     pub diff_state: Option<Entity<DiffState>>,
-    /// 实验性 diff 的模式：`false` 行内，`true` 并排。
+    /// Diff 视图的模式：`false` 行内，`true` 并排。
     pub diff_split: bool,
     pub conflict: ConflictState,
     pub conflict_editor: Entity<TextareaState>,
     pub conflict_scroll: ScrollHandle,
-    /// 实验性渲染：文本冲突的 Diff 视图（组件内逐块解决）；`None` 用旧块卡片。
+    /// 文本冲突的 Diff 视图（组件内逐块解决）；`None` 用旧块卡片。
     pub conflict_diff_state: Option<Entity<DiffState>>,
     pub prompt: Option<ConnectionPrompt>,
     pub pending_retry: Option<RetryAction>,
@@ -197,9 +197,9 @@ pub struct AppView {
     pub log_diff_scroll: UniformListScrollHandle,
     /// 日志页回退虚拟列表的横向滚动句柄。
     pub log_diff_h_scroll: ScrollHandle,
-    /// 实验性渲染：日志 diff 的 Diff 视图状态；`None` 表示回退旧虚拟列表。
+    /// 日志 diff 的 Diff 组件视图状态；`None` 表示回退旧虚拟列表。
     pub log_diff_state: Option<Entity<DiffState>>,
-    /// 实验性日志 diff 的模式：`false` 行内，`true` 并排。
+    /// 日志 Diff 视图的模式：`false` 行内，`true` 并排。
     pub log_diff_split: bool,
     /// 日志页变更路径若为图片，这里存解码后的图片资源，与更新页一致。
     pub log_diff_image: Option<Arc<Image>>,
@@ -234,9 +234,9 @@ pub struct AppView {
     pub update_diff_scroll: UniformListScrollHandle,
     /// 更新页回退虚拟列表的横向滚动句柄。
     pub update_diff_h_scroll: ScrollHandle,
-    /// 实验性渲染：更新页 diff 的 Diff 视图状态；`None` 表示回退旧虚拟列表。
+    /// 更新页 diff 的 Diff 组件视图状态；`None` 表示回退旧虚拟列表。
     pub update_diff_state: Option<Entity<DiffState>>,
-    /// 实验性更新页 diff 的模式：`false` 行内，`true` 并排。
+    /// 更新页 Diff 视图的模式：`false` 行内，`true` 并排。
     pub update_diff_split: bool,
     /// Heights of the changed-files / diff split inside the right pane.
     pub update_detail_split: Entity<ResizableState>,
@@ -1259,7 +1259,7 @@ impl AppView {
                     // 被取消：状态已由取消方清理，不弹错误也不重置。
                     Err(_cancelled) => {}
                 }
-                this.sync_experimental_diff(cx);
+                this.sync_diff_views(cx);
                 cx.notify();
             });
         })
@@ -1303,21 +1303,19 @@ impl AppView {
         self.conflict_diff_state = None;
     }
 
-    /// 实验性开关开启时把当前 diff 文本解析进 DiffState 视图；关闭或解析失败
-    /// 时清空实体，渲染层自动回退到旧虚拟列表。
-    fn sync_experimental_diff(&mut self, cx: &mut Context<Self>) {
+    /// 把当前 diff 文本解析进 DiffState 视图；解析失败或超出体量护栏时清空
+    /// 实体，渲染层自动回退到旧虚拟列表。
+    fn sync_diff_views(&mut self, cx: &mut Context<Self>) {
         Self::sync_diff_view(
             &mut self.diff_state,
             self.diff.as_ref(),
             self.diff_split,
-            self.cfg.experimental_features,
             cx,
         );
         Self::sync_diff_view(
             &mut self.log_diff_state,
             self.log_diff.as_ref(),
             self.log_diff_split,
-            self.cfg.experimental_features,
             cx,
         );
     }
@@ -1326,7 +1324,6 @@ impl AppView {
         slot: &mut Option<Entity<DiffState>>,
         display: Option<&svn_core::svn::DiffDisplay>,
         split: bool,
-        enabled: bool,
         cx: &mut Context<AppView>,
     ) {
         let mode = if split {
@@ -1336,9 +1333,8 @@ impl AppView {
         };
         let Some(text) = display
             .filter(|display| {
-                enabled
-                    && !display.truncated
-                    && display.diff.len() <= EXPERIMENTAL_DIFF_PARSE_MAX_BYTES
+                !display.truncated
+                    && display.diff.len() <= DIFF_VIEW_PARSE_MAX_BYTES
                     && !display.diff.trim().is_empty()
             })
             .map(|display| display.diff.as_str())
@@ -1367,19 +1363,7 @@ impl AppView {
         }
     }
 
-    /// 设置页的实验性功能开关。
-    pub fn set_experimental_features(&mut self, on: bool, cx: &mut Context<Self>) {
-        if self.cfg.experimental_features == on {
-            return;
-        }
-        self.cfg.experimental_features = on;
-        self.cfg.save();
-        self.sync_experimental_diff(cx);
-        self.sync_conflict_view(cx);
-        cx.notify();
-    }
-
-    /// 工作区实验性 diff 的行内 / 并排切换。
+    /// 工作区 Diff 视图的行内 / 并排切换。
     pub fn set_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
         self.diff_split = split;
         let mode = if split {
@@ -1393,7 +1377,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 日志实验性 diff 的行内 / 并排切换。
+    /// 日志 Diff 视图的行内 / 并排切换。
     pub fn set_log_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
         self.log_diff_split = split;
         let mode = if split {
@@ -1549,7 +1533,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// “全部用本地 / 全部用仓库”：更新选择并同步到实验性组件视图。
+    /// “全部用本地 / 全部用仓库”：更新选择并同步到 Diff 组件视图。
     pub fn choose_all_conflict_blocks(&mut self, side: ConflictSide, cx: &mut Context<Self>) {
         for slot in self.conflict.choices.iter_mut() {
             *slot = Some(side);
@@ -1561,7 +1545,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 把 ConflictState 的逐块选择重放到实验性 Diff 视图（组件不再发用户事件，无环）。
+    /// 把 ConflictState 的逐块选择重放到 Diff 组件视图（组件不再发用户事件，无环）。
     fn mirror_conflict_choices(&self, cx: &mut Context<Self>) {
         let (Some(state), Some(path)) = (
             self.conflict_diff_state.as_ref(),
@@ -1583,14 +1567,11 @@ impl AppView {
         });
     }
 
-    /// 实验开关开启时把含冲突标记的工作文件解析为组件冲突视图；组件的逐块
+    /// 把含冲突标记的工作文件解析为组件冲突视图；组件的逐块
     /// 选择通过事件同步回 `ConflictState.choices`。解析失败或块数不一致时
     /// 不构建，界面保持旧的块卡片。
     fn sync_conflict_view(&mut self, cx: &mut Context<Self>) {
         self.conflict_diff_state = None;
-        if !self.cfg.experimental_features {
-            return;
-        }
         let Some(details) = self.conflict.details.as_ref() else {
             return;
         };
@@ -2569,9 +2550,9 @@ impl AppView {
                     // 被取消：状态已由取消方清理。
                     Err(_cancelled) => {}
                 }
-                // 图片和二进制没有文本差异可解析，实验性视图保持空。
+                // 图片和二进制没有文本差异可解析，Diff 组件视图保持空。
                 if !this.log_diff_binary && this.log_diff_image.is_none() {
-                    this.sync_experimental_diff(cx);
+                    this.sync_diff_views(cx);
                 }
                 cx.notify();
             });
@@ -6787,7 +6768,7 @@ mod tests {
     }
 
     #[test]
-    fn svn_style_diffs_parse_for_the_experimental_view() {
+    fn svn_style_diffs_parse_for_the_diff_view() {
         use gpui_kit::component::diff::{DiffFile, DiffParseOptions};
         let options = DiffParseOptions::new().truncated_hunks(true);
         let edited = "Index: src/main.rs\n\
@@ -7513,9 +7494,9 @@ pub(crate) fn diff_tool_display_name(preset: &str, custom: &str) -> String {
     }
 }
 
-/// 实验性组件解析的字节上限：`DiffFile::parse` 在主线程整段建索引，超过该
+/// Diff 组件解析的字节上限：`DiffFile::parse` 在主线程整段建索引，超过该
 /// 规模直接回退旧虚拟列表（debug 构建实测 32MB 约 1.8s，会卡住界面）。
-const EXPERIMENTAL_DIFF_PARSE_MAX_BYTES: usize = 16 * 1024 * 1024;
+const DIFF_VIEW_PARSE_MAX_BYTES: usize = 16 * 1024 * 1024;
 
 /// `svn diff` 在内容 hunk 之后附带 `Property changes on:` 段，其中的缩进
 /// 文本（如 `   + 值`）会被 diff 解析器判为 hunk 外内容行；解析前裁掉该段，

@@ -658,7 +658,7 @@ fn log_diff_pane(
         );
     }
 
-    if this.cfg.experimental_features && this.log_diff_state.is_some() {
+    if this.log_diff_state.is_some() {
         header = header.child(
             Button::new("log-diff-split-toggle")
                 .ghost()
@@ -685,7 +685,7 @@ fn log_diff_pane(
         .size_full()
         .p_2()
         .font_family("Menlo");
-    // 实验性 Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
+    // Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
     let mut diff_owns_scrollbar = false;
 
     if this.log_diff_request.is_none() {

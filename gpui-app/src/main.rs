@@ -189,7 +189,7 @@ fn main() {
             );
             // macOS 的自动隐藏设置会让主题把滚动条切成「仅滚动时显示、停手即淡出」，
             // diff 的长行因此完全看不到横向滚动条。这里固定为常显，让回退虚拟列表和
-            // 实验性 Diff 组件表现一致。
+            // Diff 组件表现一致。
             Theme::set_scrollbar_mode(gpui_kit::component::scroll::ScrollbarMode::Always, cx);
 
             let apply_keystroke = if cfg!(target_os = "macos") {

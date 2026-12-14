@@ -143,7 +143,7 @@ impl AppView {
                     // 被取消：状态已由取消方清理。
                     Err(_cancelled) => {}
                 }
-                // 图片和二进制没有文本差异可解析，实验性视图保持空。
+                // 图片和二进制没有文本差异可解析，Diff 组件视图保持空。
                 if !this.update_diff_binary && this.update_diff_image.is_none() {
                     this.sync_update_diff(cx);
                 }
@@ -153,18 +153,17 @@ impl AppView {
         .detach();
     }
 
-    /// 实验性开关开启时把更新页 diff 解析进 Diff 视图状态。
+    /// 把更新页 diff 解析进 Diff 视图状态。
     pub fn sync_update_diff(&mut self, cx: &mut Context<Self>) {
         Self::sync_diff_view(
             &mut self.update_diff_state,
             self.update_diff.as_ref(),
             self.update_diff_split,
-            self.cfg.experimental_features,
             cx,
         );
     }
 
-    /// 更新页实验性 diff 的行内 / 并排切换。
+    /// 更新页 Diff 视图的行内 / 并排切换。
     pub fn set_update_diff_split(&mut self, split: bool, cx: &mut Context<Self>) {
         self.update_diff_split = split;
         let mode = if split {

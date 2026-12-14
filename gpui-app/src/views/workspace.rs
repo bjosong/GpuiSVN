@@ -944,7 +944,7 @@ fn diff_panel(
                 .on_click(cx.listener(|this, _, _, cx| this.open_external_diff(cx))),
         );
     }
-    if this.cfg.experimental_features && this.diff_state.is_some() {
+    if this.diff_state.is_some() {
         header = header.child(
             Button::new("diff-split-toggle")
                 .ghost()
@@ -1000,7 +1000,7 @@ fn diff_panel(
         .overflow_hidden()
         .font_family("Menlo");
 
-    // 实验性 Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
+    // Diff 组件自带滚动条，外层再叠一条会与各页位置不一致。
     let mut diff_owns_scrollbar = false;
     if this.diff_loading {
         body = body.child(
@@ -1125,7 +1125,7 @@ fn diff_panel(
         .into_any_element()
 }
 
-/// 回退（非实验性）diff 虚拟列表：纵向靠 uniform_list，横向靠外层滚动容器。
+/// 回退 diff 虚拟列表：纵向靠 uniform_list，横向靠外层滚动容器。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn virtual_diff_list(
     id: &'static str,
@@ -1413,7 +1413,7 @@ mod diff_scroll_tests {
 }
 
 #[cfg(test)]
-mod experimental_diff_tests {
+mod diff_view_tests {
     use gpui_kit::component::diff::{
         Diff, DiffConflictResolution, DiffFile, DiffMode, DiffParseOptions, DiffState,
     };
@@ -1445,13 +1445,13 @@ mod experimental_diff_tests {
             .expect("svn unified diff should parse")
     }
 
-    /// 实验开关背后的组件路径：svn 风格补丁在行内与并排模式下都能完成布局。
+    /// Diff 组件渲染路径：svn 风格补丁在行内与并排模式下都能完成布局。
     #[test]
-    fn experimental_diff_renders_svn_patch_in_both_modes() {
+    fn diff_view_renders_svn_patch_in_both_modes() {
         run_test_once(
             0,
             Box::new(|dispatcher| {
-                let mut cx = TestAppContext::build(dispatcher.clone(), Some("experimental diff"));
+                let mut cx = TestAppContext::build(dispatcher.clone(), Some("diff view"));
                 cx.update(gpui_kit::component::init);
                 let state =
                     cx.new(|cx| DiffState::new(svn_patch_files(), cx).with_mode(DiffMode::Unified));

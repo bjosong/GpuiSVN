@@ -482,12 +482,9 @@ fn text_body(
         return body.into_any_element();
     }
 
-    // 实验性：用 GPUI Diff 组件渲染带冲突标记的工作文件，在组件内逐块选择
+    // 用 GPUI Diff 组件渲染带冲突标记的工作文件，在组件内逐块选择
     // （本地 / 仓库 / 两侧拼接）；选择同步回 ConflictState，应用链路不变。
-    if this.cfg.experimental_features
-        && !this.conflict.manual_text
-        && this.conflict.strategy == TextStrategy::Blocks
-    {
+    if !this.conflict.manual_text && this.conflict.strategy == TextStrategy::Blocks {
         if let Some(state) = this.conflict_diff_state.clone() {
             let total = this.conflict.blocks.len();
             let remaining = this.conflict.remaining_blocks();

@@ -36,8 +36,6 @@ pub struct Config {
     pub diff_tool_preset: String,
     /// `custom` 预设使用的外部比对程序完整路径。
     pub diff_tool_path: String,
-    /// 实验性功能总开关：目前控制用 gpui-component 的 Diff 组件渲染差异视图。
-    pub experimental_features: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -81,7 +79,6 @@ impl Default for Config {
             proxy_exceptions: String::new(),
             diff_tool_preset: "none".into(),
             diff_tool_path: String::new(),
-            experimental_features: false,
         }
     }
 }
