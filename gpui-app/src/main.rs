@@ -222,12 +222,17 @@ fn main() {
 
             // `cfg` 会被窗口闭包接管，菜单文案的语言先取出来。
             let app_lang = crate::i18n::Lang::from_code(&cfg.language);
-            let (handle, root) = gpui_kit::open_window(options, cx, move |window, cx| {
+            // 0.13 起 open_window 变异步，菜单要等拿到窗口句柄后再装。
+            let open_window = gpui_kit::open_window(options, cx, move |window, cx| {
                 let cfg = cfg.clone();
                 cx.new(|cx| app::AppView::new(cfg, window, cx))
+            });
+            cx.spawn(async move |cx| -> gpui_kit::Result<()> {
+                let (handle, root) = open_window.await?;
+                cx.update(|cx| menu::install(handle, root, app_lang, cx));
+                Ok(())
             })
-            .expect("failed to open window");
-            menu::install(handle, root, app_lang, cx);
+            .detach_and_log_err(cx);
         });
 }
 
