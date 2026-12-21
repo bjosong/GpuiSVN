@@ -10,6 +10,8 @@ VERSION="$(sed -n 's/^version = "\([^"]*\)".*/\1/p' gpui-app/Cargo.toml | head -
 
 DEBUG=false
 [ "${1:-}" = "--debug" ] && DEBUG=true
+
+BUNDLE_ID="${APP_BUNDLE_ID:-com.gpuisvn.desktop}"
 if $DEBUG; then
   PROFILE=debug
   cargo build --manifest-path gpui-app/Cargo.toml
@@ -38,7 +40,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDevelopmentRegion</key><string>zh_CN</string>
   <key>CFBundleExecutable</key><string>GpuiSVN</string>
   <key>CFBundleIconFile</key><string>icon.icns</string>
-  <key>CFBundleIdentifier</key><string>com.gpuisvn.desktop</string>
+  <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleName</key><string>GpuiSVN</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -53,7 +55,18 @@ PLIST
 
 if [ -n "${APPLE_SIGNING_IDENTITY:-}" ] && ! $DEBUG; then
   echo "[gpui] codesigning with $APPLE_SIGNING_IDENTITY"
-  codesign --force --options runtime --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+  # --identifier fixes the code identity to the bundle id, so codesign derives a
+  # designated requirement on the certificate instead of the per-build cdhash.
+  # Without it an unsigned/ad-hoc build looks like a new app on every release.
+  # Apple requires a secure timestamp for notarization; on a self-signed build it
+  # only extends the signature past the certificate expiry, so it stays opt-in.
+  CS_TIMESTAMP="--timestamp=none"
+  [ "${CODESIGN_TIMESTAMP:-off}" = "on" ] && CS_TIMESTAMP="--timestamp"
+  codesign --force --options runtime "$CS_TIMESTAMP" \
+    --identifier "$BUNDLE_ID" --sign "$APPLE_SIGNING_IDENTITY" "$APP"
+  codesign --verify --verbose=2 "$APP"
+  codesign -d --verbose=4 "$APP" 2>&1 | grep -E '^(Identifier|Authority|CDHash|TeamIdentifier)' || true
+  codesign -d -r- "$APP" 2>&1 | grep '^designated' || true
 else
   echo "[gpui] unsigned build (set APPLE_SIGNING_IDENTITY to sign)"
 fi
