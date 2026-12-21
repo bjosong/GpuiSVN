@@ -2924,7 +2924,9 @@ impl AppView {
         cx.notify();
         let seed = url.clone();
         let handle = svn_bridge::spawn(async move {
-            svn_core::svn::remote_info(&seed)
+            // 仓库地址不是本地目录，必须作为命令参数传入；否则子进程会因
+            // 工作目录不存在而报出「SVN 未安装」的误导错误。
+            svn_core::svn::connection_info(&seed)
                 .await
                 .map(|info| info.repository_root)
                 .map_err(|e| e.to_string())

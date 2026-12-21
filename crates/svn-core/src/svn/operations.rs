@@ -2072,6 +2072,10 @@ mod tests {
         assert!(runtime
             .block_on(super::remote_list(&format!("{url}/missing"), None))
             .is_err());
+        // 远端浏览先用 URL 解析仓库根：URL 必须作为参数传入，不能被当成工作目录，
+        // 否则子进程启动失败会被报成「SVN 未安装」。
+        let root_info = runtime.block_on(super::connection_info(&url)).unwrap();
+        assert_eq!(root_info.repository_root.trim_end_matches('/'), url);
         std::fs::remove_dir_all(root).unwrap();
     }
 
