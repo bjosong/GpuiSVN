@@ -3402,7 +3402,7 @@ dependencies = [
 
 [[package]]
 name = "gpuisvn-gpui"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "gpui-kit",
  "jiff 1.0.3",
@@ -7190,7 +7190,7 @@ dependencies = [
 
 [[package]]
 name = "svn-core"
-version = "1.8.1"
+version = "1.8.2"
 dependencies = [
  "base64 0.22.1",
  "chardetng",
