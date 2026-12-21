@@ -130,7 +130,7 @@ The Stash page lists Working copy stashes and Unversioned snapshots separately. 
 The toolbar offers Branch / Tag…, Switch to branch… and Merge…, each opening as a dialog overlay instead of a dedicated page. The migration icon, in its own group to the right of Cleanup, opens the SVN→Git wizard.
 
 - **Create branch / tag**: enter a name (it must not contain `/`, `\`, `@` or whitespace); the target preview line shows the `branches/` or `tags/` path that will be created. The source revision may stay empty for HEAD, and a log message is required. When creating a branch you can tick "Switch working copy to the new branch"; the switch then lists the changed files.
-- **Switch**: enter the target branch URL (an absolute local path also works for file:// repositories) and run svn switch; the result lists the changed files.
+- **Switch**: enter the target branch URL (an absolute local path also works for file:// repositories), or use "Pick branch…" for the standard repository layout or "Browse…" to walk the repository tree and select a folder; svn switch then runs and lists the changed files.
 - **Merge**: "All eligible from branch" derives unmerged revision ranges from the source's `svn:mergeinfo` and merge history; "Range of revisions" takes explicit start and end revisions. Always run Preview (dry-run) first to see which files would change, then Apply. Merge results stay uncommitted in the working copy; resolve any conflicts on the Conflicts page before committing.
 
 Deleting branches or tags (`svn rm` on a URL) still requires the command line or another client.

@@ -249,6 +249,10 @@ pub struct AppView {
     pub remote_browse: Option<RemoteBrowse>,
     /// 浏览会话代次，用于丢弃上一次浮层的迟到响应。
     pub remote_browse_generation: usize,
+    /// 浏览浮层的回填目标（检出或 Switch）。
+    pub remote_browse_target: RemoteBrowseTarget,
+    /// 打开浏览时的种子地址，供失败重试重新解析仓库根。
+    pub remote_browse_seed: String,
 
     pub settings_svn_path: Entity<InputState>,
     pub settings_filter_rules: Entity<TextareaState>,
@@ -465,6 +469,8 @@ impl AppView {
             checkout_path,
             remote_browse: None,
             remote_browse_generation: 0,
+            remote_browse_target: RemoteBrowseTarget::default(),
+            remote_browse_seed: String::new(),
             settings_svn_path,
             settings_filter_rules,
             settings_proxy_host,
@@ -2918,8 +2924,37 @@ impl AppView {
             cx.notify();
             return;
         }
+        self.start_remote_browse(url, RemoteBrowseTarget::Checkout, cx);
+    }
+
+    /// 从 Switch 对话框打开仓库浏览，选中目录后回填目标分支 URL。
+    pub fn browse_switch_remote(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = self.switch_dialog.as_ref() else {
+            return;
+        };
+        let seed = switch_browse_seed(
+            &dialog.url.read(cx).value(),
+            self.info
+                .as_ref()
+                .map(|info| info.url.as_str())
+                .unwrap_or_default(),
+        );
+        if seed.is_empty() {
+            return;
+        }
+        self.start_remote_browse(seed, RemoteBrowseTarget::Switch, cx);
+    }
+
+    fn start_remote_browse(
+        &mut self,
+        url: String,
+        target: RemoteBrowseTarget,
+        cx: &mut Context<Self>,
+    ) {
         self.remote_browse_generation += 1;
         let generation = self.remote_browse_generation;
+        self.remote_browse_target = target;
+        self.remote_browse_seed = url.clone();
         self.remote_browse = Some(RemoteBrowse::begin(generation));
         cx.notify();
         let seed = url.clone();
@@ -2956,18 +2991,24 @@ impl AppView {
         cx: &mut Context<Self>,
     ) {
         let root = root.trim_end_matches('/').to_string();
+        let mut preload: Vec<String> = Vec::new();
         if let Some(browse) = self.remote_browse.as_mut() {
             browse.root = root.clone();
             browse.loading.remove(ROOT);
             if let Some(relative) = path_under_root(&root, url) {
                 for ancestor in ancestor_paths(&relative) {
-                    browse.expanded.insert(ancestor);
+                    browse.expanded.insert(ancestor.clone());
+                    preload.push(ancestor);
                 }
                 browse.selected = Some(relative);
             }
         }
         cx.notify();
         self.load_remote_dir(ROOT.to_string(), generation, cx);
+        // 预选展开的祖先链同样要加载，否则出现「已展开却看不到子项」的空档。
+        for ancestor in preload {
+            self.load_remote_dir(ancestor, generation, cx);
+        }
     }
 
     /// 懒加载一个远端目录，重复请求由 loading 集合挡住。
@@ -3079,8 +3120,10 @@ impl AppView {
             return;
         };
         if browse.root.is_empty() {
-            if !browse.loading.contains(ROOT) {
-                self.browse_remote(cx);
+            if !browse.loading.contains(ROOT) && !self.remote_browse_seed.is_empty() {
+                let seed = self.remote_browse_seed.clone();
+                let target = self.remote_browse_target;
+                self.start_remote_browse(seed, target, cx);
             }
             return;
         }
@@ -3094,7 +3137,7 @@ impl AppView {
         cx.notify();
     }
 
-    /// 把选中的远端目录写回检出地址，浮层随之关闭。
+    /// 把选中的远端目录写回检出地址或 Switch 目标地址，浮层随之关闭。
     pub fn confirm_remote_browse(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(browse) = self.remote_browse.clone() else {
             return;
@@ -3103,7 +3146,13 @@ impl AppView {
         self.remote_browse = None;
         if let Some(selected) = browse.selected.clone() {
             let url = browse.url_for(&selected);
-            let input = self.checkout_url.clone();
+            let input = match self.remote_browse_target {
+                RemoteBrowseTarget::Checkout => Some(self.checkout_url.clone()),
+                RemoteBrowseTarget::Switch => {
+                    self.switch_dialog.as_ref().map(|dialog| dialog.url.clone())
+                }
+            };
+            let Some(input) = input else { return };
             input.update(cx, |state, cx| state.set_value(url, window, cx));
         }
         cx.notify();
@@ -4423,6 +4472,10 @@ impl AppView {
     pub fn close_switch_dialog(&mut self, cx: &mut Context<Self>) {
         self.switch_dialog = None;
         self.branch_picker = None;
+        if self.remote_browse_target == RemoteBrowseTarget::Switch {
+            self.remote_browse_generation += 1;
+            self.remote_browse = None;
+        }
         cx.notify();
     }
 
@@ -6196,14 +6249,15 @@ impl Render for AppView {
             Some(views::revert_review::render(self, cx, &p))
         } else if self.file_op.is_some() {
             Some(views::file_op::render(self, cx, &p))
+        } else if self.remote_browse.is_some() {
+            // 浏览浮层可能从 Switch 对话框打开，需要盖在对话框之上。
+            Some(views::remote_browse::render(self, cx, &p))
         } else if self.branch_dialog.is_some() {
             Some(views::branches::render_branch(self, cx, &p))
         } else if self.switch_dialog.is_some() {
             Some(views::branches::render_switch(self, cx, &p))
         } else if self.merge_dialog.is_some() {
             Some(views::branches::render_merge(self, cx, &p))
-        } else if self.remote_browse.is_some() {
-            Some(views::remote_browse::render(self, cx, &p))
         } else if self.name_prompt.is_some() {
             Some(views::name_prompt::render(self, cx, &p))
         } else if self.migrate_wizard.is_some() {
@@ -6353,6 +6407,24 @@ pub struct MergeDialog {
 pub enum BranchPickerTarget {
     Switch,
     MergeSource,
+}
+
+/// 远端浏览浮层的回填目标：检出地址或 Switch 对话框地址。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum RemoteBrowseTarget {
+    #[default]
+    Checkout,
+    Switch,
+}
+
+/// 浏览种子地址：优先用输入框里的目标，空则回退当前工作副本 URL。
+fn switch_browse_seed(dialog_url: &str, info_url: &str) -> String {
+    let dialog = dialog_url.trim();
+    if dialog.is_empty() {
+        info_url.trim().to_string()
+    } else {
+        dialog.to_string()
+    }
 }
 
 /// 仓库标准布局的分支/标签列表浮层（对应 IDEA Switch 对话框里的分支下拉）。
@@ -6687,9 +6759,9 @@ mod tests {
         branch_target_url, incoming_diff_request, move_destination, normalize_log_page_size,
         parse_positive_revision, parse_proxy_port, proxy_mode_from_cfg, relative_workspace_path,
         relocate_url_input, resolve_theme_mode, store_relative_path, strip_peg_revision,
-        strip_svn_property_sections, theme_appearance_preference, updated_diff_request,
-        valid_move_destination, valid_relocate_url, BranchKind, ThemeMode, UpdateFilesTab,
-        WindowAppearance, DEFAULT_LOG_PAGE_SIZE, LOG_PAGE_SIZES,
+        strip_svn_property_sections, switch_browse_seed, theme_appearance_preference,
+        updated_diff_request, valid_move_destination, valid_relocate_url, BranchKind, ThemeMode,
+        UpdateFilesTab, WindowAppearance, DEFAULT_LOG_PAGE_SIZE, LOG_PAGE_SIZES,
     };
 
     #[test]
@@ -6736,6 +6808,19 @@ mod tests {
     #[test]
     fn update_files_tab_switches_between_the_two_lists() {
         assert_ne!(UpdateFilesTab::Incoming, UpdateFilesTab::Result);
+    }
+
+    #[test]
+    fn switch_browse_seed_prefers_input_and_falls_back_to_info() {
+        assert_eq!(
+            switch_browse_seed("  file:///repo/branches/v1 ", "file:///repo/trunk"),
+            "file:///repo/branches/v1"
+        );
+        assert_eq!(
+            switch_browse_seed("   ", "file:///repo/trunk"),
+            "file:///repo/trunk"
+        );
+        assert_eq!(switch_browse_seed("", ""), "");
     }
 
     #[test]

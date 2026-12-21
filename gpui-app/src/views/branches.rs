@@ -2,7 +2,9 @@ use gpui_kit::assets::IconName as Asset;
 use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::Input;
-use gpui_kit::component::{button::Button, h_flex, v_flex, Disableable as _, Icon, Sizable as _};
+use gpui_kit::component::{
+    button::Button, h_flex, v_flex, Disableable as _, Icon, IconName, Sizable as _,
+};
 use gpui_kit::*;
 
 use crate::app::{AppView, BranchKind, BranchPickerTarget, MergeMode};
@@ -206,7 +208,7 @@ pub fn render_switch(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette)
     .child(mono_line(current, p))
     .child(Input::new(&dialog.url).small().w_full())
     .child(
-        h_flex().child(
+        h_flex().gap_2().child(
             Button::new("switch-pick-branch")
                 .outline()
                 .small()
@@ -215,6 +217,13 @@ pub fn render_switch(this: &mut AppView, cx: &mut Context<AppView>, p: &Palette)
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.open_branch_picker(BranchPickerTarget::Switch, cx)
                 })),
+        ).child(
+            Button::new("switch-browse-repo")
+                .outline()
+                .small()
+                .icon(IconName::Network)
+                .label(lang.pick("浏览…", "Browse…"))
+                .on_click(cx.listener(|this, _, _, cx| this.browse_switch_remote(cx))),
         ),
     );
     if let Some(error) = dialog_error(&dialog.error, p) {
