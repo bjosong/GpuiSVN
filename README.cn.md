@@ -2,11 +2,16 @@
 
 [English](README.md) | 简体中文
 
+[![CI](https://github.com/sn01r/GpuiSVN/actions/workflows/ci.yml/badge.svg)](https://github.com/sn01r/GpuiSVN/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/sn01r/GpuiSVN)](https://github.com/sn01r/GpuiSVN/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/sn01r/GpuiSVN/total)](https://github.com/sn01r/GpuiSVN/releases)
+
 GpuiSVN 是采用 MIT 许可证的开源 SVN 桌面客户端，支持 Windows、macOS 和 Linux。围绕「查看变更 → 审阅差异 → 选择提交」组织日常操作，多个工作副本可在同一窗口切换。
 
 采用 Rust 与 GPUI 原生构建，调用本机 SVN CLI，SVN 集成逻辑位于与界面框架无关的 `crates/svn-core`，保留 SVN 的集中式版本控制语义。
 
-[下载安装包](https://github.com/bjosong/GpuiSVN/releases) · [快速使用](QUICKSTART.zh-CN.md) · [用户手册](docs/user-guide.zh-CN.md) · [与 Cornerstone 的功能对照](#与-cornerstone-的功能对照)
+[下载安装包](https://github.com/sn01r/GpuiSVN/releases) · [快速使用](QUICKSTART.zh-CN.md) · [用户手册](docs/user-guide.zh-CN.md) · [与 Cornerstone 的功能对照](#与-cornerstone-的功能对照)
 
 ![GpuiSVN 软件界面](docs/images/screenshots/en-workspace-light.png)
 
@@ -49,7 +54,7 @@ Switch 与 Merge 已提供应用内界面；删除分支／标签和 svn:mergein
 
 ## 安装
 
-从 [GitHub Releases](https://github.com/bjosong/GpuiSVN/releases) 下载最新版本。
+从 [GitHub Releases](https://github.com/sn01r/GpuiSVN/releases) 下载最新版本。
 
 | 平台 | 文件 |
 | --- | --- |

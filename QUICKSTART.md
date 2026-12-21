@@ -165,6 +165,6 @@ When reporting a problem, include the application version, operating system, rep
 
 ### Related resources
 
-- [Downloads](https://github.com/bjosong/GpuiSVN/releases)
-- [Issue tracker](https://github.com/bjosong/GpuiSVN/issues)
+- [Downloads](https://github.com/sn01r/GpuiSVN/releases)
+- [Issue tracker](https://github.com/sn01r/GpuiSVN/issues)
 - [Complete user guide](docs/user-guide.md)

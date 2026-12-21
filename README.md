@@ -2,11 +2,16 @@
 
 English | [简体中文](README.cn.md)
 
+[![CI](https://github.com/sn01r/GpuiSVN/actions/workflows/ci.yml/badge.svg)](https://github.com/sn01r/GpuiSVN/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Release](https://img.shields.io/github/v/release/sn01r/GpuiSVN)](https://github.com/sn01r/GpuiSVN/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/sn01r/GpuiSVN/total)](https://github.com/sn01r/GpuiSVN/releases)
+
 GpuiSVN is an open-source SVN desktop client for Windows, macOS, and Linux, released under the MIT license. It organizes daily work around reviewing changes, inspecting diffs, and choosing what to commit, with several working copies in one window.
 
 It is written natively in Rust with GPUI, calls the local SVN CLI, and keeps the SVN integration in the framework-independent `crates/svn-core` crate. It preserves SVN's centralized version-control model.
 
-[Download installers](https://github.com/bjosong/GpuiSVN/releases) · [Quick start](QUICKSTART.md) · [User guide](docs/user-guide.md) · [Compare with Cornerstone](#comparison-with-cornerstone)
+[Download installers](https://github.com/sn01r/GpuiSVN/releases) · [Quick start](QUICKSTART.md) · [User guide](docs/user-guide.md) · [Compare with Cornerstone](#comparison-with-cornerstone)
 
 ![GpuiSVN application interface](docs/images/screenshots/en-workspace-light.png)
 
@@ -49,7 +54,7 @@ Switch and Merge now have in-app dialogs; deleting branches or tags and visualiz
 
 ## Installation
 
-Download the latest build from [GitHub Releases](https://github.com/bjosong/GpuiSVN/releases).
+Download the latest build from [GitHub Releases](https://github.com/sn01r/GpuiSVN/releases).
 
 | Platform | Artifact |
 | --- | --- |

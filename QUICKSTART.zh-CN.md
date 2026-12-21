@@ -165,6 +165,6 @@ Blame 页输入工作副本内的相对路径（例如 `src/main.rs`），按行
 
 ### 相关资源
 
-- [下载安装包](https://github.com/bjosong/GpuiSVN/releases)
-- [问题反馈](https://github.com/bjosong/GpuiSVN/issues)
+- [下载安装包](https://github.com/sn01r/GpuiSVN/releases)
+- [问题反馈](https://github.com/sn01r/GpuiSVN/issues)
 - [完整用户手册](docs/user-guide.zh-CN.md)

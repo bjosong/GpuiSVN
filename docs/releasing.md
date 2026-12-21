@@ -27,7 +27,7 @@ The release pipeline publishes the native **GPUI** client.
 ## 2. Build a draft
 
 ```sh
-gh workflow run release.yml --repo bjosong/GpuiSVN --ref main -f tag=vX.Y.Z
+gh workflow run release.yml --repo sn01r/GpuiSVN --ref main -f tag=vX.Y.Z
 ```
 
 `release.yml`:
@@ -44,14 +44,14 @@ gh workflow run release.yml --repo bjosong/GpuiSVN --ref main -f tag=vX.Y.Z
 ## 3. Verify and publish
 
 ```sh
-gh run watch <RUN_ID> --repo bjosong/GpuiSVN --exit-status
-gh release view vX.Y.Z --repo bjosong/GpuiSVN
+gh run watch <RUN_ID> --repo sn01r/GpuiSVN --exit-status
+gh release view vX.Y.Z --repo sn01r/GpuiSVN
 ```
 
 Download and start each artifact locally before publishing.
 
 ```sh
-gh release edit vX.Y.Z --repo bjosong/GpuiSVN --draft=false --latest
+gh release edit vX.Y.Z --repo sn01r/GpuiSVN --draft=false --latest
 ```
 
 - macOS builds are **unsigned** until `APPLE_SIGNING_IDENTITY` and a signing

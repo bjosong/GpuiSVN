@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 
 /// 产品发布页（与 README 中的 GitHub 仓库一致）。
-pub const RELEASES_PAGE: &str = "https://github.com/bjosong/GpuiSVN/releases";
-const LATEST_RELEASE_API: &str = "https://api.github.com/repos/bjosong/GpuiSVN/releases/latest";
+pub const RELEASES_PAGE: &str = "https://github.com/sn01r/GpuiSVN/releases";
+const LATEST_RELEASE_API: &str = "https://api.github.com/repos/sn01r/GpuiSVN/releases/latest";
 const REQUEST_TIMEOUT_SECS: u64 = 10;
 /// Linux 用户级 PATH 目录，macOS 下同样作为 /usr/local/bin 不可写时的回退。
 const USER_BIN_DIR: &str = ".local/bin";
